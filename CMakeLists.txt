@@ -97,13 +97,20 @@ target_link_libraries(SonorytaAudio
     PRIVATE Axiontela::Threading Axiontela::Diagnostics Threads::Threads)
 
 foreach(t IN ITEMS SonorytaDSP SonorytaCore SonorytaAudio)
+    if(MSVC)
+        # 정적 라이브러리의 디버그 정보: 컴파일 PDB 를 모아 둔다 (심볼 패키지)
+        set_target_properties(${t} PROPERTIES
+            COMPILE_PDB_NAME ${t}
+            COMPILE_PDB_NAME_DEBUG ${t}d
+            COMPILE_PDB_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/pdb/$<CONFIG>")
+    endif()
     target_include_directories(${t} PUBLIC
         "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
         "$<BUILD_INTERFACE:${SONORYTA_GENERATED_INCLUDE_DIR}>"
         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
     target_include_directories(${t} PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_compile_features(${t} PUBLIC cxx_std_23)
-    target_link_libraries(${t} PRIVATE sonoryta_warnings)
+    target_link_libraries(${t} PRIVATE $<BUILD_INTERFACE:sonoryta_warnings>) # 내보내지 않는다 (빌드 전용)
 endforeach()
 
 # Sonoryta::Core 는 Axiontela::Base 를 공개 헤더에서 쓴다 (Result · Error).

@@ -1,0 +1,46 @@
+@PACKAGE_INIT@
+
+# Sonoryta 패키지 설정.
+#   find_package(Sonoryta 0.1 CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE Sonoryta::Audio)   # Core · DSP · Axiontela 는 자동으로 연결된다
+#   target_link_libraries(dsp PRIVATE Sonoryta::DSP)     # 표준 라이브러리만 (Axiontela 불필요 — 그래도 패키지는 찾는다)
+#
+# 필수 의존성 Axiontela (@SONORYTA_AXIONTELA_VERSION@ 정확히) 를 이 순서로 찾는다:
+#   1. 이미 있는 Axiontela::Base 타깃 (소비자가 먼저 연결함)
+#   2. find_package(Axiontela @SONORYTA_AXIONTELA_VERSION@ EXACT) — CMAKE_PREFIX_PATH · Axiontela_DIR
+#   3. 이 패키지에 든 axiontela.lock.json 으로 PACKAGE 모드 (버전 · SHA-256 고정, 캐시 재사용)
+#      끄려면 -DSONORYTA_RESOLVE_AXIONTELA=OFF
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+set(Sonoryta_AXIONTELA_VERSION "@SONORYTA_AXIONTELA_VERSION@")
+if(NOT TARGET Axiontela::Base)
+    find_package(Axiontela ${Sonoryta_AXIONTELA_VERSION} EXACT CONFIG QUIET
+        COMPONENTS Base Diagnostics IO Math Threading)
+    if(NOT Axiontela_FOUND)
+        if(DEFINED SONORYTA_RESOLVE_AXIONTELA AND NOT SONORYTA_RESOLVE_AXIONTELA)
+            set(Sonoryta_FOUND FALSE)
+            set(Sonoryta_NOT_FOUND_MESSAGE "Sonoryta needs Axiontela ${Sonoryta_AXIONTELA_VERSION} (set Axiontela_DIR)")
+            return()
+        endif()
+        include("${CMAKE_CURRENT_LIST_DIR}/AxiontelaDependency.cmake")
+        axiontela_dependency(MODE PACKAGE
+            LOCKFILE "${CMAKE_CURRENT_LIST_DIR}/axiontela.lock.json"
+            COMPONENTS Base Diagnostics IO Math Threading)
+    endif()
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/SonorytaTargets.cmake")
+
+set(Sonoryta_GIT_COMMIT "@SONORYTA_GIT_COMMIT@")
+set(Sonoryta_LIBRARY_TYPE "@SONORYTA_LIBRARY_TYPE@")
+set(Sonoryta_COMPONENTS DSP Core Audio)
+foreach(_sonoryta_component IN LISTS Sonoryta_FIND_COMPONENTS)
+    if(_sonoryta_component IN_LIST Sonoryta_COMPONENTS)
+        set(Sonoryta_${_sonoryta_component}_FOUND TRUE)
+    else()
+        set(Sonoryta_${_sonoryta_component}_FOUND FALSE)
+    endif()
+endforeach()
+check_required_components(Sonoryta)
