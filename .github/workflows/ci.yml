@@ -1,0 +1,90 @@
+# Sonoryta CI — 빌드 · 시험 · 패키지 · 소비자 시험.
+# 장치 시험 (label device) 은 오디오 장치가 없는 러너에서 빠진다.
+# Axiontela 는 axiontela.lock.json 에 고정된 패키지를 받는다 (SHA-256 확인, 캐시).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/axiontela/cache
+          key: axiontela-${{ runner.os }}-${{ hashFiles('axiontela.lock.json') }}
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        run: cmake --preset windows-msvc -DSONORYTA_WARNINGS_AS_ERRORS=ON
+      - name: Build (Debug, Release)
+        run: |
+          cmake --build --preset windows-msvc-debug
+          cmake --build --preset windows-msvc-release
+      - name: Test (Debug)
+        run: ctest --preset windows-msvc-debug -LE device
+      - name: Test (Release)
+        run: ctest --preset windows-msvc-release -LE device
+      - name: Benchmark smoke run
+        run: build/windows-msvc/benchmarks/Release/sonoryta_bench_mixer.exe --quick
+      - name: Package
+        run: cmake -DPRESET=windows-msvc -P tools/package.cmake
+      - name: Consumer test
+        run: cmake -DPACKAGE_DIR=out/packages/Sonoryta-0.1.0-windows-x64-msvc -P tools/test_consumer.cmake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonoryta-windows-x64-msvc
+          path: |
+            out/packages/*.zip
+            out/packages/*.sha256
+
+  windows-msvc-asan:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/axiontela/cache
+          key: axiontela-${{ runner.os }}-${{ hashFiles('axiontela.lock.json') }}
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: cmake --preset windows-msvc-asan
+      - run: cmake --build --preset windows-msvc-asan-debug
+      - run: ctest --preset windows-msvc-asan-debug -LE device
+
+  linux-gcc:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/axiontela
+          key: axiontela-${{ runner.os }}-${{ hashFiles('axiontela.lock.json') }}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build g++-14
+      - run: cmake --preset linux-gcc -DCMAKE_CXX_COMPILER=g++-14
+      - run: cmake --build --preset linux-gcc-debug
+      - run: ctest --preset linux-gcc-debug -LE device
+      - run: cmake --build --preset linux-gcc-release
+      - run: cmake -DPRESET=linux-gcc -P tools/package.cmake
+      - run: cmake -DPACKAGE_DIR=out/packages/Sonoryta-0.1.0-linux-x64-gnu -P tools/test_consumer.cmake
+
+  macos-clang:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/axiontela
+          key: axiontela-${{ runner.os }}-${{ hashFiles('axiontela.lock.json') }}
+      - run: brew install ninja
+      - run: cmake --preset macos-clang
+      - run: cmake --build --preset macos-clang-debug
+      - run: ctest --preset macos-clang-debug -LE device
