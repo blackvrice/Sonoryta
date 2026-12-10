@@ -47,6 +47,9 @@ endif()
 if(SONORYTA_ENABLE_SANITIZERS)
     if(MSVC)
         add_compile_options(/fsanitize=address)
+        # 미리 빌드된 Axiontela 패키지 (ASan 아님) 와 링크하려면 컨테이너 주석을 꺼야 한다 (LNK2038 annotate_*).
+        # 힙 · 스택 · 해제 후 사용 검사는 그대로. 컨테이너 넘침까지 보려면 SOURCE 모드 (Axiontela 도 ASan) 로.
+        add_compile_definitions(_DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
     else()
         add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
         add_link_options(-fsanitize=address,undefined)
