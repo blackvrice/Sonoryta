@@ -114,6 +114,7 @@ void Mixer::drainCommands(CommandQueue& queue) noexcept {
 }
 
 void Mixer::applyCommand(const Command& c) noexcept {
+    ++m_appliedLocal;
     switch (c.type) {
     case CmdType::VoiceAssign: {
         if (c.index >= m_voices.size()) {
@@ -638,6 +639,7 @@ void Mixer::render(f32* out, u32 frames) noexcept {
             publish(i);
         }
     }
+    m_appliedSeq.store(m_appliedLocal, std::memory_order_release);
     m_clock.store(m_blockStart, std::memory_order_release);
 }
 

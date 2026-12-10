@@ -123,6 +123,8 @@ public:
     [[nodiscard]] u32 activeVoices() const noexcept { return m_activeCount.load(std::memory_order_relaxed); }
     [[nodiscard]] u32 virtualVoices() const noexcept { return m_virtualCount.load(std::memory_order_relaxed); }
     [[nodiscard]] u32 maxBlock() const noexcept { return m_blockMax; }
+    // 적용한 명령 수 — 목소리 상태와 함께 render 끝에 공개된다 (제어 쪽 "아직 반영 안 됨" 판단)
+    [[nodiscard]] u64 appliedCommands() const noexcept { return m_appliedSeq.load(std::memory_order_acquire); }
 
 private:
     struct Voice {
@@ -215,6 +217,8 @@ private:
     u64 m_blockStart = 0; // 이번 블록 첫 프레임의 엔진 시계
     std::atomic<u64> m_clock{0};
     std::atomic<u64> m_clipAck{0};
+    u64 m_appliedLocal = 0;              // 소비자 (오디오 스레드 · 멈춘 동안 제어 스레드) 만 쓴다
+    std::atomic<u64> m_appliedSeq{0};
     std::atomic<u32> m_activeCount{0};
     std::atomic<u32> m_virtualCount{0};
 };

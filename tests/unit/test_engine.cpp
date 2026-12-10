@@ -637,3 +637,31 @@ TEST_CASE("backend: factory and availability") {
     CHECK(devs->size() == 1);
     CHECK(backendKindName(BackendKind::Wasapi) == "WASAPI");
 }
+
+TEST_CASE("engine: state reflects play/pause/stop immediately, before the audio thread applies them") {
+    auto cfg = offlineConfig();
+    cfg.backend = BackendKind::Null; // 실제 오디오 스레드 — 명령 적용이 늦다
+    AudioEngine e(cfg);
+    REQUIRE(e.start());
+    auto clip = constantClip(e, 0.1f, 48000 * 4);
+    for (int round = 0; round < 50; ++round) {
+        Source s = e.createSource(clip);
+        s.setLoop(true);
+        CHECK(s.state() == PlaybackState::Stopped);
+        s.play();
+        REQUIRE(s.playing()); // 경합 없이 바로
+        s.pause();
+        REQUIRE(s.state() == PlaybackState::Paused);
+        s.resume();
+        REQUIRE(s.state() == PlaybackState::Playing);
+        s.stop();
+        REQUIRE(s.state() == PlaybackState::Stopped);
+    }
+    // 적용된 뒤에는 오디오 스레드가 공개한 상태
+    Source s = e.createSource(clip);
+    s.play();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(s.state() == PlaybackState::Playing);
+    CHECK(s.position() > 0);
+    e.stop();
+}

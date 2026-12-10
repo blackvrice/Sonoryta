@@ -59,6 +59,8 @@ struct EngineImpl {
         bool oneShot = false;
         i32 priority = 0;
         ClipHandle clip;
+        u64 expectSeq = 0;                            // 이 순번의 명령이 적용될 때까지
+        PlaybackState expect = PlaybackState::Stopped; // state() 는 이 값을 돌려준다 (play 직후 경합 없음)
     };
     struct BusSlot {
         u32 generation = 1;
@@ -85,6 +87,7 @@ struct EngineImpl {
     std::vector<u32> freeClips;
     std::vector<Deferred> deferred;
     u64 releaseSeq = 0;
+    u64 pushedSeq = 0; // 성공적으로 보낸 (또는 직접 적용한) 명령 수 — 제어 스레드만
     std::vector<VoiceSlot> voices;
     std::vector<u32> freeVoices;
     std::vector<BusSlot> buses;
@@ -126,13 +129,26 @@ struct EngineImpl {
     }
 
     // --- 제어 스레드 ---
-    void push(const Command& c) {
+    // 성공하면 true — pushedSeq 는 믹서가 적용할 순번과 같이 센다 (버린 명령은 세지 않는다)
+    bool push(const Command& c) {
         if (!audioActive) {
             mixer->applyCommand(c); // 소비자가 없다 — 제어 스레드가 직접 (오디오 스레드는 멈춰 있다)
-            return;
+            ++pushedSeq;
+            return true;
         }
         if (!queue->tryPush(c)) {
             dropped.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+        ++pushedSeq;
+        return true;
+    }
+
+    // 방금 보낸 명령이 적용되기 전까지 state() 가 돌려줄 값
+    void expectState(VoiceHandle h, PlaybackState s) {
+        if (VoiceSlot* slot = voiceAt(h)) {
+            slot->expectSeq = pushedSeq;
+            slot->expect = s;
         }
     }
 
@@ -329,15 +345,15 @@ struct EngineImpl {
         return VoiceHandle{index, s.generation};
     }
 
-    void voiceCmd(VoiceHandle h, CmdType type, auto&& fill) {
+    bool voiceCmd(VoiceHandle h, CmdType type, auto&& fill) {
         if (voiceAt(h) == nullptr) {
-            return;
+            return false;
         }
         Command c{type};
         c.index = h.index;
         c.generation = h.generation;
         fill(c);
-        push(c);
+        return push(c);
     }
 
     void releaseVoice(VoiceHandle h) {
@@ -360,6 +376,9 @@ struct EngineImpl {
         const VoiceSlot& s = voices[h.index];
         if (!s.used || s.generation != h.generation) {
             return PlaybackState::Stopped;
+        }
+        if (s.expectSeq > mixer->appliedCommands()) {
+            return s.expect; // 보낸 재생 · 일시정지 명령이 아직 오디오 스레드에 닿지 않았다
         }
         const u64 sg = mixer->voicePublic(h.index).stateGen.load(std::memory_order_acquire);
         if (static_cast<u32>(sg >> 8) != h.generation) {
@@ -434,23 +453,39 @@ ClipHandle Source::clip() const noexcept {
         impl->voiceCmd(m_voice, CmdType::TYPE, [&](Command & c) { BODY; });                                            \
     }
 
+// 상태를 바꾸는 명령: 적용될 때까지 state() 가 기대 상태를 돌려준다 (play() 직후 playing() == true)
+#define SONORYTA_STATE_CMD(TYPE, BODY, EXPECT)                                                                         \
+    if (auto impl = m_impl.lock()) {                                                                                   \
+        if (impl->voiceCmd(m_voice, CmdType::TYPE, [&](Command & c) { BODY; })) {                                     \
+            impl->expectState(m_voice, EXPECT);                                                                        \
+        }                                                                                                              \
+    }
+
 void Source::play() {
-    SONORYTA_VOICE_CMD(VoicePlay, (void)c)
+    SONORYTA_STATE_CMD(VoicePlay, (void)c, PlaybackState::Playing)
 }
 void Source::playAt(u64 engineFrame) {
-    SONORYTA_VOICE_CMD(VoicePlay, c.frame = engineFrame)
+    SONORYTA_STATE_CMD(VoicePlay, c.frame = engineFrame, PlaybackState::Playing)
 }
 void Source::pause() {
+    if (playing()) {
+        SONORYTA_STATE_CMD(VoicePause, (void)c, PlaybackState::Paused)
+        return;
+    }
     SONORYTA_VOICE_CMD(VoicePause, (void)c)
 }
 void Source::resume() {
+    if (state() == PlaybackState::Paused) {
+        SONORYTA_STATE_CMD(VoiceResume, (void)c, PlaybackState::Playing)
+        return;
+    }
     SONORYTA_VOICE_CMD(VoiceResume, (void)c)
 }
 void Source::stop() {
-    SONORYTA_VOICE_CMD(VoiceStop, (void)c)
+    SONORYTA_STATE_CMD(VoiceStop, (void)c, PlaybackState::Stopped) // 4 ms 감쇠 중에도 "멈춤" 으로 보인다
 }
 void Source::restart() {
-    SONORYTA_VOICE_CMD(VoicePlay, c.flag = 1)
+    SONORYTA_STATE_CMD(VoicePlay, c.flag = 1, PlaybackState::Playing)
 }
 void Source::seek(u64 frame) {
     SONORYTA_VOICE_CMD(VoiceSeek, c.frame = frame)
@@ -500,7 +535,9 @@ void Source::setBus(BusHandle bus) {
 void Source::fadeIn(f32 seconds) {
     if (auto impl = m_impl.lock()) {
         const u64 n = secondsToFrames(seconds, impl->format.sampleRate);
-        impl->voiceCmd(m_voice, CmdType::VoicePlay, [&](Command&) {});
+        if (impl->voiceCmd(m_voice, CmdType::VoicePlay, [&](Command&) {})) {
+            impl->expectState(m_voice, PlaybackState::Playing);
+        }
         impl->voiceCmd(m_voice, CmdType::VoiceFade, [&](Command& c) {
             c.f[0] = 0.f;
             c.f[1] = 1.f;
