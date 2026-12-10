@@ -1,0 +1,82 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 28, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja Multi-Config",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "installDir": "${sourceDir}/out/install/${presetName}",
+      "cacheVariables": { "CMAKE_EXPORT_COMPILE_COMMANDS": "ON", "SONORYTA_WARNINGS_AS_ERRORS": "ON" }
+    },
+    {
+      "name": "windows-msvc",
+      "displayName": "Windows x64 / MSVC (Developer environment)",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "cl" },
+      "architecture": { "value": "x64", "strategy": "external" }
+    },
+    {
+      "name": "windows-msvc-asan",
+      "displayName": "Windows x64 / MSVC / AddressSanitizer",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "SONORYTA_ENABLE_SANITIZERS": "ON", "SONORYTA_BUILD_BENCHMARKS": "OFF" }
+    },
+    {
+      "name": "windows-msvc-source",
+      "displayName": "Windows x64 / MSVC / Axiontela SOURCE mode",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "SONORYTA_AXIONTELA_MODE": "SOURCE" }
+    },
+    {
+      "name": "linux-gcc",
+      "displayName": "Linux / GCC 14+",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "g++" }
+    },
+    {
+      "name": "linux-clang-asan",
+      "displayName": "Linux / Clang / ASan + UBSan",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++", "SONORYTA_ENABLE_SANITIZERS": "ON" }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "displayName": "Linux / Clang / ThreadSanitizer",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "clang++", "SONORYTA_ENABLE_TSAN": "ON" }
+    },
+    {
+      "name": "macos-clang",
+      "displayName": "macOS / AppleClang",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-msvc-debug", "configurePreset": "windows-msvc", "configuration": "Debug" },
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc", "configuration": "Release" },
+    { "name": "windows-msvc-relwithdebinfo", "configurePreset": "windows-msvc", "configuration": "RelWithDebInfo" },
+    { "name": "windows-msvc-asan-debug", "configurePreset": "windows-msvc-asan", "configuration": "Debug" },
+    { "name": "linux-gcc-debug", "configurePreset": "linux-gcc", "configuration": "Debug" },
+    { "name": "linux-gcc-release", "configurePreset": "linux-gcc", "configuration": "Release" },
+    { "name": "linux-clang-asan-debug", "configurePreset": "linux-clang-asan", "configuration": "Debug" },
+    { "name": "linux-clang-tsan-debug", "configurePreset": "linux-clang-tsan", "configuration": "Debug" },
+    { "name": "macos-clang-debug", "configurePreset": "macos-clang", "configuration": "Debug" },
+    { "name": "macos-clang-release", "configurePreset": "macos-clang", "configuration": "Release" }
+  ],
+  "testPresets": [
+    { "name": "windows-msvc-debug", "configurePreset": "windows-msvc", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc", "configuration": "Release", "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-asan-debug", "configurePreset": "windows-msvc-asan", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc-debug", "configurePreset": "linux-gcc", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-clang-asan-debug", "configurePreset": "linux-clang-asan", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-clang-tsan-debug", "configurePreset": "linux-clang-tsan", "configuration": "Debug", "output": { "outputOnFailure": true } },
+    { "name": "macos-clang-debug", "configurePreset": "macos-clang", "configuration": "Debug", "output": { "outputOnFailure": true } }
+  ]
+}
