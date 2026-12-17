@@ -1,14 +1,15 @@
 #pragma once
-// 내부: 오디오 스레드 쪽 믹서. 제어 스레드와는 명령 큐 (SPSC) 와 원자 변수로만 만난다.
+// 내부: 오디오 스레드 쪽 믹서. 제어 스레드와는 설정 가능한 잠금 없는 SPSC 명령 큐와 원자 변수로만 만난다.
 // 이 파일의 모든 render · apply 경로는 실시간 안전 — 할당 · 잠금 · 예외 · 로그 없음.
 
 #include <atomic>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include <axiontela/threading/SpscQueue.hpp>
-
+#include "engine/StreamScheduler.hpp"
 #include "sonoryta/dsp/Dynamics.hpp"
 #include "sonoryta/engine/AudioEngine.hpp"
 
@@ -24,6 +25,7 @@ struct ClipData {
 
 enum class CmdType : u8 {
     VoiceAssign,
+    VoiceAssignStream,
     VoicePlay,
     VoicePause,
     VoiceResume,
@@ -44,6 +46,7 @@ enum class CmdType : u8 {
     VoiceSpatialEnable,
     VoiceRelease,
     ClipRelease,
+    StreamRelease,
     BusCreate,
     BusDestroy,
     BusParent,
@@ -70,8 +73,74 @@ struct Command {
 };
 static_assert(sizeof(Command) <= 64);
 
-inline constexpr usize kCommandQueueSize = 8192;
-using CommandQueue = axiontela::threading::SpscQueue<Command, kCommandQueueSize>;
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
+
+// 런타임 설정 가능한 잠금 없는 SPSC 명령 큐 (생성 시 1 회 할당, 실행 중 0 할당 · 0 잠금).
+class CommandQueue {
+public:
+    explicit CommandQueue(u32 requestedCapacity = 8192) {
+        u32 cap = 256;
+        const u32 clamped = std::clamp<u32>(requestedCapacity, 256, 262'144);
+        while (cap < clamped) {
+            cap <<= 1;
+        }
+        m_mask = cap - 1;
+        m_slots.resize(cap);
+    }
+
+    CommandQueue(const CommandQueue&) = delete;
+    CommandQueue& operator=(const CommandQueue&) = delete;
+
+    [[nodiscard]] u32 capacity() const noexcept { return m_mask; }
+
+    bool tryPush(const Command& c) noexcept {
+        const u32 head = m_head.load(std::memory_order_relaxed);
+        const u32 next = (head + 1) & m_mask;
+        if (next == m_tail.load(std::memory_order_acquire)) {
+            return false;
+        }
+        m_slots[head] = c;
+        m_head.store(next, std::memory_order_release);
+        const u32 depth = (next - m_tail.load(std::memory_order_relaxed)) & m_mask;
+        u32 prevPeak = m_peak.load(std::memory_order_relaxed);
+        while (depth > prevPeak && !m_peak.compare_exchange_weak(prevPeak, depth, std::memory_order_relaxed)) {}
+        return true;
+    }
+
+    [[nodiscard]] std::optional<Command> tryPop() noexcept {
+        const u32 tail = m_tail.load(std::memory_order_relaxed);
+        if (tail == m_head.load(std::memory_order_acquire)) {
+            return std::nullopt;
+        }
+        Command out = m_slots[tail];
+        m_tail.store((tail + 1) & m_mask, std::memory_order_release);
+        return out;
+    }
+
+    [[nodiscard]] u32 sizeApprox() const noexcept {
+        const u32 head = m_head.load(std::memory_order_acquire);
+        const u32 tail = m_tail.load(std::memory_order_acquire);
+        return (head - tail) & m_mask;
+    }
+
+    [[nodiscard]] u32 peakSize() const noexcept { return m_peak.load(std::memory_order_relaxed); }
+    void resetPeak() noexcept { m_peak.store(0, std::memory_order_relaxed); }
+
+private:
+    u32 m_mask = 0;
+    std::vector<Command> m_slots;
+    alignas(64) std::atomic<u32> m_head{0};
+    alignas(64) std::atomic<u32> m_tail{0};
+    alignas(64) std::atomic<u32> m_peak{0};
+    static_assert(std::atomic<u32>::is_always_lock_free, "CommandQueue requires lock-free u32 atomics");
+};
+
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#endif
 
 // 오디오 → 제어: 목소리마다 공개 상태
 enum class PublishedState : u8 { Stopped = 0, Playing, Paused, Virtual, Ended };
@@ -97,6 +166,7 @@ struct CallbackHistogram {
     std::unique_ptr<std::atomic<u32>[]> buckets{new std::atomic<u32>[kBuckets + 1]{}};
     std::atomic<u64> count{0};
     std::atomic<u64> totalNs{0};
+    std::atomic<u64> minNs{std::numeric_limits<u64>::max()};
     std::atomic<u64> maxNs{0};
     std::atomic<u64> overruns{0};
     std::atomic<u64> frames{0};
@@ -104,6 +174,7 @@ struct CallbackHistogram {
     void record(u64 ns, u64 periodNs, u32 frameCount) noexcept;
     void reset() noexcept;
     [[nodiscard]] f64 percentileUs(f64 p) const noexcept;
+    [[nodiscard]] f64 minUs() const noexcept;
 };
 
 class Mixer {
@@ -123,7 +194,9 @@ public:
     [[nodiscard]] const BusPublic& busPublic(u32 i) const noexcept { return m_busPub[i]; }
     [[nodiscard]] u64 frameClock() const noexcept { return m_clock.load(std::memory_order_acquire); }
     [[nodiscard]] u64 releasedClipSeq() const noexcept { return m_clipAck.load(std::memory_order_acquire); }
+    [[nodiscard]] u64 releasedStreamSeq() const noexcept { return m_streamAck.load(std::memory_order_acquire); }
     [[nodiscard]] u32 activeVoices() const noexcept { return m_activeCount.load(std::memory_order_relaxed); }
+    [[nodiscard]] u32 audibleVoices() const noexcept { return m_audibleCount.load(std::memory_order_relaxed); }
     [[nodiscard]] u32 virtualVoices() const noexcept { return m_virtualCount.load(std::memory_order_relaxed); }
     [[nodiscard]] u32 maxBlock() const noexcept { return m_blockMax; }
     // 적용한 명령 수 — 목소리 상태와 함께 render 끝에 공개된다 (제어 쪽 "아직 반영 안 됨" 판단)
@@ -142,7 +215,12 @@ private:
         bool isVirtual = false;
         PublishedState state = PublishedState::Stopped;
         const ClipData* clip = nullptr;
+        StreamRuntime* stream = nullptr;
         f64 cursor = 0.0;
+        f64 streamFrac = 0.0;
+        f32 streamPrevL = 0.f;
+        f32 streamPrevR = 0.f;
+        bool hasStreamPrev = false;
         u64 loopBegin = 0;
         u64 loopEnd = 0; // 0 = 클립 끝
         u64 startFrame = 0;
@@ -183,6 +261,8 @@ private:
     void renderBlock(f32* out, u32 frames) noexcept;
     void renderVoice(Voice& v, f32* dst, u32 offset, u32 frames, u32 rampLen, f32 gL0, f32 gR0, f32 gL1,
                      f32 gR1) noexcept;
+    void renderStreamVoice(Voice& v, f32* dst, u32 offset, u32 frames, u32 rampLen, f32 gL0, f32 gR0, f32 gL1,
+                           f32 gR1) noexcept;
     void advanceVirtual(Voice& v, u32 frames) noexcept;
     void computeGains(const Voice& v, f32& left, f32& right, f32& distanceGain) const noexcept;
     void endVoice(Voice& v) noexcept;
@@ -207,6 +287,7 @@ private:
     std::vector<Bus> m_buses;
     std::unique_ptr<BusPublic[]> m_busPub;
     std::vector<f32> m_busBuffers;
+    std::vector<f32> m_streamScratch; // 스트리밍 리드/리샘플용 사전 할당 버퍼 (오디오 스레드 무할당)
     std::vector<u32> m_busOrder; // 자식 → 부모 순 (마스터 제외), 크기 maxBuses (m_busOrderCount 만 유효)
     u32 m_busOrderCount = 0;
     std::vector<u32> m_candidates; // 가청 목소리 고르기 (미리 할당)
@@ -220,9 +301,11 @@ private:
     u64 m_blockStart = 0; // 이번 블록 첫 프레임의 엔진 시계
     std::atomic<u64> m_clock{0};
     std::atomic<u64> m_clipAck{0};
+    std::atomic<u64> m_streamAck{0};
     u64 m_appliedLocal = 0;              // 소비자 (오디오 스레드 · 멈춘 동안 제어 스레드) 만 쓴다
     std::atomic<u64> m_appliedSeq{0};
     std::atomic<u32> m_activeCount{0};
+    std::atomic<u32> m_audibleCount{0};
     std::atomic<u32> m_virtualCount{0};
 };
 

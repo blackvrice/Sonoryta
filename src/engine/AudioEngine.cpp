@@ -53,12 +53,21 @@ struct EngineImpl {
         u64 seq = 0;
         std::unique_ptr<ClipData> data;
     };
+    struct StreamSlot {
+        u32 generation = 0;
+        std::shared_ptr<StreamRuntime> runtime;
+    };
+    struct DeferredStream {
+        u64 seq = 0;
+        std::shared_ptr<StreamRuntime> runtime;
+    };
     struct VoiceSlot {
         u32 generation = 0;
         bool used = false;
         bool oneShot = false;
         i32 priority = 0;
         ClipHandle clip;
+        StreamHandle stream;
         u64 expectSeq = 0;                            // 이 순번의 명령이 적용될 때까지
         PlaybackState expect = PlaybackState::Stopped; // state() 는 이 값을 돌려준다 (play 직후 경합 없음)
     };
@@ -71,7 +80,8 @@ struct EngineImpl {
 
     EngineConfig config;
     std::unique_ptr<Mixer> mixer;
-    std::unique_ptr<CommandQueue> queue = std::make_unique<CommandQueue>();
+    std::unique_ptr<CommandQueue> queue;
+    std::unique_ptr<StreamingScheduler> scheduler;
     std::unique_ptr<AudioBackend> backend;
     BackendKind activeKind = BackendKind::Null;
     StreamFormat format;
@@ -79,6 +89,7 @@ struct EngineImpl {
     bool audioActive = false; // 오디오 스레드 (또는 Offline render) 가 명령 큐의 소비자다
     CallbackHistogram hist;
     std::atomic<u64> dropped{0};
+    std::atomic<u64> coalesced{0};
     u64 recoveries = 0;
     std::string warning;
     Clock::time_point lastRetry{};
@@ -86,7 +97,11 @@ struct EngineImpl {
     std::vector<ClipSlot> clips;
     std::vector<u32> freeClips;
     std::vector<Deferred> deferred;
+    std::vector<StreamSlot> streams;
+    std::vector<u32> freeStreams;
+    std::vector<DeferredStream> deferredStreams;
     u64 releaseSeq = 0;
+    u64 streamReleaseSeq = 0;
     u64 pushedSeq = 0; // 성공적으로 보낸 (또는 직접 적용한) 명령 수 — 제어 스레드만
     std::vector<VoiceSlot> voices;
     std::vector<u32> freeVoices;
@@ -100,6 +115,9 @@ struct EngineImpl {
             config.sampleRate = 48'000;
         }
         config.bufferSize = std::clamp<u32>(config.bufferSize, 32, 4096);
+        queue = std::make_unique<CommandQueue>(config.commandQueueCapacity);
+        scheduler = std::make_unique<StreamingScheduler>(config.streamingMemoryBudgetBytes,
+                                                         config.streamingWorkerThreads);
         mixer = std::make_unique<Mixer>(config, config.sampleRate);
         format.sampleRate = config.sampleRate;
         format.channels = config.channels;
@@ -114,7 +132,24 @@ struct EngineImpl {
         buses[0].name = "Master";
     }
 
-    ~EngineImpl() { closeBackend(); }
+    ~EngineImpl() {
+        closeBackend();
+        if (scheduler) {
+            scheduler->shutdown();
+        }
+        for (auto& d : deferredStreams) {
+            if (d.runtime && scheduler) {
+                scheduler->releaseMemory(d.runtime->memoryBytes);
+            }
+        }
+        deferredStreams.clear();
+        for (auto& s : streams) {
+            if (s.runtime && scheduler) {
+                scheduler->releaseMemory(s.runtime->memoryBytes);
+            }
+        }
+        streams.clear();
+    }
 
     // --- 오디오 스레드 ---
     static void callback(void* user, f32* out, u32 frames) noexcept {
@@ -259,6 +294,17 @@ struct EngineImpl {
     void collect() {
         const u64 ack = audioActive ? mixer->releasedClipSeq() : releaseSeq;
         std::erase_if(deferred, [&](const Deferred& d) { return d.seq <= ack; });
+        const u64 sAck = audioActive ? mixer->releasedStreamSeq() : streamReleaseSeq;
+        std::erase_if(deferredStreams, [&](const DeferredStream& d) {
+            if (d.seq <= sAck) {
+                if (d.runtime && scheduler) {
+                    scheduler->unregisterStream(d.runtime.get());
+                    scheduler->releaseMemory(d.runtime->memoryBytes);
+                }
+                return true;
+            }
+            return false;
+        });
         for (u32 i = 0; i < voices.size(); ++i) {
             VoiceSlot& s = voices[i];
             if (!s.used || !s.oneShot) {
@@ -295,6 +341,49 @@ struct EngineImpl {
         ++s.generation;
         s.data = std::move(data);
         return ClipHandle{index, s.generation};
+    }
+
+    // --- 스트림 ---
+    StreamRuntime* streamAt(StreamHandle h) {
+        if (!h.valid() || h.index >= streams.size()) {
+            return nullptr;
+        }
+        StreamSlot& s = streams[h.index];
+        return s.runtime && s.generation == h.generation ? s.runtime.get() : nullptr;
+    }
+
+    StreamHandle addStream(std::shared_ptr<StreamRuntime> rt) {
+        u32 index;
+        if (!freeStreams.empty()) {
+            index = freeStreams.back();
+            freeStreams.pop_back();
+        } else {
+            index = static_cast<u32>(streams.size());
+            streams.emplace_back();
+        }
+        StreamSlot& s = streams[index];
+        ++s.generation;
+        s.runtime = std::move(rt);
+        return StreamHandle{index, s.generation};
+    }
+
+    VoiceHandle assignStreamVoice(u32 index, StreamHandle stream, u32 bus) {
+        VoiceSlot& s = voices[index];
+        ++s.generation;
+        s.used = true;
+        s.oneShot = false;
+        s.priority = 0;
+        s.clip = {};
+        s.stream = stream;
+        s.expectSeq = 0;
+        s.expect = PlaybackState::Stopped;
+        Command c{CmdType::VoiceAssignStream};
+        c.index = index;
+        c.generation = s.generation;
+        c.aux = bus;
+        c.ptr = streamAt(stream);
+        push(c);
+        return VoiceHandle{index, s.generation};
     }
 
     // --- 목소리 ---
@@ -460,6 +549,12 @@ ClipHandle Source::clip() const noexcept {
     return s != nullptr ? s->clip : ClipHandle{};
 }
 
+StreamHandle Source::stream() const noexcept {
+    const auto impl = m_impl.lock();
+    const auto* s = impl ? impl->voiceAt(m_voice) : nullptr;
+    return s != nullptr ? s->stream : StreamHandle{};
+}
+
 #define SONORYTA_VOICE_CMD(TYPE, BODY)                                                                                 \
     if (auto impl = m_impl.lock()) {                                                                                   \
         impl->voiceCmd(m_voice, CmdType::TYPE, [&](Command & c) { BODY; });                                            \
@@ -497,14 +592,35 @@ void Source::stop() {
     SONORYTA_STATE_CMD(VoiceStop, (void)c, PlaybackState::Stopped) // 4 ms 감쇠 중에도 "멈춤" 으로 보인다
 }
 void Source::restart() {
+    if (auto impl = m_impl.lock()) {
+        if (const auto* s = impl->voiceAt(m_voice); s != nullptr && s->stream.valid()) {
+            if (auto* rt = impl->streamAt(s->stream)) {
+                impl->scheduler->requestSeek(*rt, 0);
+            }
+        }
+    }
     SONORYTA_STATE_CMD(VoicePlay, c.flag = 1, PlaybackState::Playing)
 }
 void Source::seek(u64 frame) {
+    if (auto impl = m_impl.lock()) {
+        if (const auto* s = impl->voiceAt(m_voice); s != nullptr && s->stream.valid()) {
+            if (auto* rt = impl->streamAt(s->stream)) {
+                impl->scheduler->requestSeek(*rt, frame);
+                return;
+            }
+        }
+    }
     SONORYTA_VOICE_CMD(VoiceSeek, c.frame = frame)
 }
 void Source::seekSeconds(f64 seconds) {
     if (auto impl = m_impl.lock()) {
         const auto* s = impl->voiceAt(m_voice);
+        if (s != nullptr && s->stream.valid()) {
+            if (const auto* rt = impl->streamAt(s->stream)) {
+                seek(secondsToFrames(seconds, rt->sampleRate));
+                return;
+            }
+        }
         const auto* clip = s != nullptr ? impl->clipAt(s->clip) : nullptr;
         if (clip != nullptr) {
             seek(secondsToFrames(seconds, clip->sampleRate));
@@ -512,9 +628,24 @@ void Source::seekSeconds(f64 seconds) {
     }
 }
 void Source::setLoop(bool loop) {
+    if (auto impl = m_impl.lock()) {
+        if (const auto* s = impl->voiceAt(m_voice); s != nullptr && s->stream.valid()) {
+            if (auto* rt = impl->streamAt(s->stream)) {
+                impl->scheduler->setLoop(*rt, loop, rt->loopStart.load(std::memory_order_relaxed),
+                                         rt->loopEnd.load(std::memory_order_relaxed));
+            }
+        }
+    }
     SONORYTA_VOICE_CMD(VoiceLoop, c.flag = loop ? 1 : 0)
 }
 void Source::setLoopRegion(u64 beginFrame, u64 endFrame) {
+    if (auto impl = m_impl.lock()) {
+        if (const auto* s = impl->voiceAt(m_voice); s != nullptr && s->stream.valid()) {
+            if (auto* rt = impl->streamAt(s->stream)) {
+                impl->scheduler->setLoop(*rt, rt->loop.load(std::memory_order_relaxed), beginFrame, endFrame);
+            }
+        }
+    }
     SONORYTA_VOICE_CMD(VoiceLoopRegion, c.frame = beginFrame; c.aux = static_cast<u32>(endFrame & 0xFFFF'FFFFu);
                        c.pad = static_cast<u16>((endFrame >> 32) & 0xFFFFu))
 }
@@ -613,6 +744,11 @@ f64 Source::positionSeconds() const noexcept {
         return 0.0;
     }
     const auto* s = impl->voiceAt(m_voice);
+    if (s != nullptr && s->stream.valid()) {
+        if (const auto* rt = impl->streamAt(s->stream)) {
+            return framesToSeconds(position(), rt->sampleRate);
+        }
+    }
     const auto* clip = s != nullptr ? impl->clipAt(s->clip) : nullptr;
     return clip != nullptr ? framesToSeconds(position(), clip->sampleRate) : 0.0;
 }
@@ -812,6 +948,113 @@ std::optional<ClipInfo> AudioEngine::clipInfo(ClipHandle clip) const {
 
 usize AudioEngine::clipCount() const noexcept {
     return m_impl->clips.size() - m_impl->freeClips.size();
+}
+
+Result<StreamHandle> AudioEngine::openStream(const std::filesystem::path& path, const StreamConfig& config) {
+    auto dec = defaultCodecs().openFile(path);
+    if (!dec) {
+        return std::unexpected(dec.error());
+    }
+    return openStream(std::move(*dec), config, path.filename().string());
+}
+
+Result<StreamHandle> AudioEngine::openStreamFromMemory(std::span<const u8> encoded, const StreamConfig& config,
+                                                       std::string_view name) {
+    // 스트림이 메모리 버퍼보다 오래 살 수 있도록 바이트를 복사 소유한다
+    std::vector<u8> owned(encoded.begin(), encoded.end());
+    auto dec = defaultCodecs().openDecoder(memorySource(std::move(owned)));
+    if (!dec) {
+        return std::unexpected(dec.error());
+    }
+    return openStream(std::move(*dec), config, name);
+}
+
+Result<StreamHandle> AudioEngine::openStream(std::unique_ptr<AudioDecoder> decoder, const StreamConfig& config,
+                                             std::string_view name) {
+    EngineImpl& e = *m_impl;
+    auto rt = e.scheduler->createStream(std::move(decoder), config, name);
+    if (!rt) {
+        return std::unexpected(rt.error());
+    }
+    e.scheduler->registerStream(*rt);
+    return e.addStream(std::move(*rt));
+}
+
+void AudioEngine::closeStream(StreamHandle stream) {
+    EngineImpl& e = *m_impl;
+    auto* rt = e.streamAt(stream);
+    if (rt == nullptr) {
+        return;
+    }
+    rt->cancelled.store(true, std::memory_order_release);
+    e.scheduler->unregisterStream(rt);
+    auto& slot = e.streams[stream.index];
+    Command c{CmdType::StreamRelease};
+    c.ptr = slot.runtime.get();
+    c.frame = ++e.streamReleaseSeq;
+    e.deferredStreams.push_back({c.frame, std::move(slot.runtime)});
+    ++slot.generation;
+    e.freeStreams.push_back(stream.index);
+    e.push(c);
+    e.collect();
+}
+
+Source AudioEngine::createStreamSource(StreamHandle stream) {
+    EngineImpl& e = *m_impl;
+    if (e.streamAt(stream) == nullptr) {
+        return {};
+    }
+    const auto index = e.allocVoice(0, false);
+    if (!index) {
+        e.warning = "voice pool exhausted (createStreamSource)";
+        return {};
+    }
+    const VoiceHandle h = e.assignStreamVoice(*index, stream, 0);
+    return Source(m_impl, h);
+}
+
+std::optional<StreamStats> AudioEngine::streamStats(StreamHandle stream) const {
+    const auto* rt = m_impl->streamAt(stream);
+    if (rt == nullptr) {
+        return std::nullopt;
+    }
+    StreamState st = StreamState::Stopped;
+    for (u32 i = 0; i < m_impl->voices.size(); ++i) {
+        const auto& v = m_impl->voices[i];
+        if (v.used && v.stream == stream) {
+            const PlaybackState ps = m_impl->voiceState(VoiceHandle{i, v.generation});
+            if (ps == PlaybackState::Playing || ps == PlaybackState::Virtual) {
+                st = rt->ring.availableRead() < rt->config.lowWatermarkFrames &&
+                             !rt->eos.load(std::memory_order_acquire)
+                         ? StreamState::Buffering
+                         : StreamState::Playing;
+            } else if (ps == PlaybackState::Paused) {
+                st = StreamState::Paused;
+            }
+            break;
+        }
+    }
+    return rt->stats(st);
+}
+
+std::optional<AudioMetadata> AudioEngine::streamMetadata(StreamHandle stream) const {
+    const auto* rt = m_impl->streamAt(stream);
+    if (rt == nullptr) {
+        return std::nullopt;
+    }
+    return rt->metadata;
+}
+
+usize AudioEngine::streamCount() const noexcept {
+    return m_impl->streams.size() - m_impl->freeStreams.size();
+}
+
+usize AudioEngine::streamingMemoryUsed() const noexcept {
+    return m_impl->scheduler ? m_impl->scheduler->memoryUsed() : 0;
+}
+
+usize AudioEngine::streamingMemoryBudget() const noexcept {
+    return m_impl->scheduler ? m_impl->scheduler->memoryBudget() : 0;
 }
 
 BusHandle AudioEngine::masterBus() const noexcept {
@@ -1025,6 +1268,198 @@ void AudioEngine::setListener(const Listener& l) {
     m_impl->push(a);
 }
 
+bool CommandBatch::setVolume(VoiceHandle voice, f32 volume, f32 rampSeconds) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::SetVolume;
+    e.voice = voice;
+    e.f[0] = volume;
+    e.f[1] = rampSeconds;
+    m_entries.push_back(e);
+    return true;
+}
+
+bool CommandBatch::setPosition(VoiceHandle voice, const Vec3& position) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::SetPosition;
+    e.voice = voice;
+    e.v0 = position;
+    m_entries.push_back(e);
+    return true;
+}
+
+bool CommandBatch::setPitch(VoiceHandle voice, f32 pitch) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::SetPitch;
+    e.voice = voice;
+    e.f[0] = pitch;
+    m_entries.push_back(e);
+    return true;
+}
+
+bool CommandBatch::play(VoiceHandle voice) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::Play;
+    e.voice = voice;
+    m_entries.push_back(e);
+    return true;
+}
+
+bool CommandBatch::stop(VoiceHandle voice) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::Stop;
+    e.voice = voice;
+    m_entries.push_back(e);
+    return true;
+}
+
+bool CommandBatch::setListener(const Listener& listener) {
+    if (m_entries.size() >= kMaxCommands) {
+        return false;
+    }
+    Entry e;
+    e.op = Op::SetListener;
+    e.v0 = listener.position;
+    e.v1 = listener.forward;
+    e.v2 = listener.up;
+    e.v3 = listener.velocity;
+    e.f[0] = listener.volume;
+    m_entries.push_back(e);
+    return true;
+}
+
+BatchResult AudioEngine::submitBatch(const CommandBatch& batch, bool coalesce) {
+    EngineImpl& e = *m_impl;
+    BatchResult res{};
+    const auto entries = batch.entries();
+    const usize n = entries.size();
+    if (n == 0) {
+        return res;
+    }
+
+    // 안전한 병합: Play/Stop 은 절대 삭제하거나 재정렬하지 않는다.
+    // 동일 보이스의 파라미터(Volume/Position/Pitch) 또는 Listener 가 이후에 다시 갱신되고
+    // 그 사이에 같은 보이스의 Play/Stop 이 없다면 이전 파라미터 갱신만 건너뛴다.
+    auto isSuperseded = [&](usize i) -> bool {
+        if (!coalesce) {
+            return false;
+        }
+        const auto& cur = entries[i];
+        if (cur.op == CommandBatch::Op::Play || cur.op == CommandBatch::Op::Stop) {
+            return false;
+        }
+        for (usize j = i + 1; j < n; ++j) {
+            const auto& next = entries[j];
+            if (cur.op == CommandBatch::Op::SetListener) {
+                if (next.op == CommandBatch::Op::SetListener) {
+                    return true;
+                }
+                continue;
+            }
+            if (next.voice == cur.voice) {
+                if (next.op == CommandBatch::Op::Play || next.op == CommandBatch::Op::Stop) {
+                    return false; // 수명/상태 전환 경계를 넘지 않는다
+                }
+                if (next.op == cur.op) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    for (usize i = 0; i < n; ++i) {
+        if (isSuperseded(i)) {
+            ++res.coalesced;
+            e.coalesced.fetch_add(1, std::memory_order_relaxed);
+            continue;
+        }
+        const auto& entry = entries[i];
+        if (entry.op == CommandBatch::Op::SetListener) {
+            Command b{CmdType::ListenerMotion};
+            b.f[0] = entry.v2.x;
+            b.f[1] = entry.v2.y;
+            b.f[2] = entry.v2.z;
+            b.f[3] = entry.v3.x;
+            b.f[4] = entry.v3.y;
+            b.f[5] = entry.v3.z;
+            b.f[6] = entry.f[0];
+            Command a{CmdType::ListenerPose};
+            a.f[0] = entry.v0.x;
+            a.f[1] = entry.v0.y;
+            a.f[2] = entry.v0.z;
+            a.f[3] = entry.v1.x;
+            a.f[4] = entry.v1.y;
+            a.f[5] = entry.v1.z;
+            const bool ok1 = e.push(b);
+            const bool ok2 = e.push(a);
+            if (ok1 && ok2) {
+                ++res.submitted;
+            } else {
+                ++res.overflowed;
+            }
+            continue;
+        }
+        if (e.voiceAt(entry.voice) == nullptr) {
+            ++res.failed;
+            continue;
+        }
+        bool pushed = false;
+        switch (entry.op) {
+        case CommandBatch::Op::SetVolume:
+            pushed = e.voiceCmd(entry.voice, CmdType::VoiceVolume, [&](Command& c) {
+                c.f[0] = entry.f[0];
+                c.f[1] = entry.f[1];
+            });
+            break;
+        case CommandBatch::Op::SetPosition:
+            pushed = e.voiceCmd(entry.voice, CmdType::VoicePosition, [&](Command& c) {
+                c.f[0] = entry.v0.x;
+                c.f[1] = entry.v0.y;
+                c.f[2] = entry.v0.z;
+            });
+            break;
+        case CommandBatch::Op::SetPitch:
+            pushed = e.voiceCmd(entry.voice, CmdType::VoicePitch, [&](Command& c) { c.f[0] = entry.f[0]; });
+            break;
+        case CommandBatch::Op::Play:
+            pushed = e.voiceCmd(entry.voice, CmdType::VoicePlay, [&](Command&) {});
+            if (pushed) {
+                e.expectState(entry.voice, PlaybackState::Playing);
+            }
+            break;
+        case CommandBatch::Op::Stop:
+            pushed = e.voiceCmd(entry.voice, CmdType::VoiceStop, [&](Command&) {});
+            if (pushed) {
+                e.expectState(entry.voice, PlaybackState::Stopped);
+            }
+            break;
+        case CommandBatch::Op::SetListener:
+            break;
+        }
+        if (pushed) {
+            ++res.submitted;
+        } else {
+            ++res.overflowed;
+        }
+    }
+    return res;
+}
+
 usize AudioEngine::activeVoiceCount() const noexcept {
     return m_impl->mixer->activeVoices();
 }
@@ -1043,10 +1478,12 @@ EngineStats AudioEngine::stats() const {
     s.callbacks = e.hist.count.load(std::memory_order_relaxed);
     s.framesRendered = e.hist.frames.load(std::memory_order_relaxed);
     const u64 total = e.hist.totalNs.load(std::memory_order_relaxed);
+    s.minCallbackUs = e.hist.minUs();
     s.averageCallbackUs = s.callbacks != 0 ? static_cast<f64>(total) / static_cast<f64>(s.callbacks) / 1000.0 : 0.0;
     s.p50CallbackUs = e.hist.percentileUs(0.50);
     s.p95CallbackUs = e.hist.percentileUs(0.95);
     s.p99CallbackUs = e.hist.percentileUs(0.99);
+    s.p999CallbackUs = e.hist.percentileUs(0.999);
     s.maxCallbackUs = static_cast<f64>(e.hist.maxNs.load(std::memory_order_relaxed)) / 1000.0;
     const u32 period = e.format.periodFrames != 0 ? e.format.periodFrames : e.config.bufferSize;
     s.periodUs = e.format.sampleRate != 0 ? static_cast<f64>(period) * 1e6 / e.format.sampleRate : 0.0;
@@ -1054,17 +1491,43 @@ EngineStats AudioEngine::stats() const {
         const f64 audioUs = static_cast<f64>(s.framesRendered) * 1e6 / e.format.sampleRate;
         s.load = static_cast<f64>(total) / 1000.0 / audioUs;
     }
+    s.estimatedOutputLatencyMs = e.format.estimatedLatencyMs;
+    s.bufferedFrames = e.backend ? e.backend->bufferedFrames() : 0;
     s.overruns = e.hist.overruns.load(std::memory_order_relaxed);
     s.deviceUnderruns = e.backend ? e.backend->underrunCount() : 0;
+    s.backendErrors = e.backend ? e.backend->errorCount() : 0;
     s.activeVoices = e.mixer->activeVoices();
+    s.audibleVoices = e.mixer->audibleVoices();
     s.virtualVoices = e.mixer->virtualVoices();
+    s.commandQueueCapacity = e.queue->capacity();
+    s.commandQueueDepth = e.queue->sizeApprox();
+    s.commandQueuePeak = e.queue->peakSize();
     s.droppedCommands = e.dropped.load(std::memory_order_relaxed);
+    s.coalescedCommands = e.coalesced.load(std::memory_order_relaxed);
+    s.acknowledgedCommands = e.mixer->appliedCommands();
     s.deviceRecoveries = e.recoveries;
+    s.activeStreams = static_cast<u32>(streamCount());
+    u64 stUnderruns = 0;
+    for (const auto& slot : e.streams) {
+        if (slot.runtime) {
+            stUnderruns += slot.runtime->underrunCount.load(std::memory_order_relaxed);
+        }
+    }
+    s.streamUnderruns = stUnderruns;
+    s.streamMemoryBytes = e.scheduler ? e.scheduler->memoryUsed() : 0;
+    if (e.scheduler) {
+        const u64 calls = e.scheduler->totalDecodeCalls();
+        if (calls > 0) {
+            s.averageStreamDecodeUs =
+                static_cast<f64>(e.scheduler->totalDecodeNs()) / static_cast<f64>(calls) / 1000.0;
+        }
+    }
     return s;
 }
 
 void AudioEngine::resetStats() {
     m_impl->hist.reset();
+    m_impl->queue->resetPeak();
 }
 
 std::string AudioEngine::lastWarning() const {

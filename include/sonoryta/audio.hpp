@@ -10,5 +10,6 @@
 #include <sonoryta/core/Types.hpp>
 #include <sonoryta/dsp.hpp>
 #include <sonoryta/engine/AudioEngine.hpp>
+#include <sonoryta/engine/AudioStream.hpp>
 #include <sonoryta/format/AudioFormat.hpp>
 #include <sonoryta/spatial/Spatial.hpp>

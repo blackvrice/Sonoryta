@@ -91,6 +91,7 @@ add_library(SonorytaAudio
     src/engine/Mixer.cpp
     src/engine/Spatial.cpp
     src/engine/Stats.cpp
+    src/engine/StreamScheduler.cpp
     src/backend/Backend.cpp
     src/backend/null/NullBackend.cpp)
 if(WIN32 AND SONORYTA_WASAPI)

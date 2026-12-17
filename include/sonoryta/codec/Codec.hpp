@@ -40,12 +40,41 @@ public:
 // 파일 (열린 채로 읽는다 — 전체를 메모리에 올리지 않는다)
 [[nodiscard]] Result<std::unique_ptr<ByteSource>> openFileSource(const std::filesystem::path& path);
 
-// --- 컨테이너 감지 ---------------------------------------------------------------
+// --- 컨테이너 · 코덱 감지 ---------------------------------------------------------
 
 enum class ContainerFormat : u8 { Unknown = 0, Wav, Rf64, Flac, Ogg, Mp3, Aiff };
+enum class CodecKind : u8 { Unknown = 0, Wav, Flac, Vorbis, Opus };
 
 [[nodiscard]] ContainerFormat detectContainer(std::span<const u8> head) noexcept; // 앞 12 바이트 이상 권장
 [[nodiscard]] std::string_view containerName(ContainerFormat f) noexcept;
+// Ogg 컨테이너 내부의 Vorbis / Opus 스트림까지 구분하여 실제 코덱 종류를 감지한다 (앞 64 바이트 이상 권장)
+[[nodiscard]] CodecKind detectCodecKind(std::span<const u8> head) noexcept;
+[[nodiscard]] std::string_view codecKindName(CodecKind kind) noexcept;
+[[nodiscard]] bool codecAvailable(CodecKind kind) noexcept;
+
+// --- 메타데이터 ------------------------------------------------------------------
+
+inline constexpr usize kMaxMetadataEntries = 256;
+inline constexpr usize kMaxMetadataBytes = 64 * 1024;
+
+struct AudioMetadata {
+    std::string title;
+    std::string artist;
+    std::string album;
+    std::string comment;
+    std::string genre;
+    std::string date;
+    std::string codec;
+    ContainerFormat container = ContainerFormat::Unknown;
+    u32 sampleRate = 0;
+    u16 channels = 0;
+    u32 bitrate = 0;
+    u64 frames = 0;
+    f64 durationSeconds = 0.0;
+    u64 loopStart = 0;
+    u64 loopEnd = 0;
+    std::vector<std::pair<std::string, std::string>> customTags;
+};
 
 // --- 디코더 --------------------------------------------------------------------
 
@@ -61,6 +90,7 @@ struct StreamInfo {
 
     [[nodiscard]] f64 seconds() const noexcept { return framesToSeconds(frames, sampleRate); }
     [[nodiscard]] u16 channels() const noexcept { return layout.channels; }
+    [[nodiscard]] AudioMetadata toMetadata() const;
 };
 
 class AudioDecoder {
@@ -70,6 +100,11 @@ public:
     // 엇갈린 f32 로 최대 frames 프레임 — 읽은 프레임 수 (0 = 끝)
     [[nodiscard]] virtual Result<u64> read(f32* interleaved, u64 frames) = 0;
     [[nodiscard]] virtual Result<void> seek(u64 frame) = 0;
+    [[nodiscard]] virtual Result<void> reset() { return seek(0); }
+    [[nodiscard]] virtual bool supportsSeek() const noexcept { return true; }
+    [[nodiscard]] virtual bool isEndOfStream() const noexcept {
+        return info().frames > 0 && position() >= info().frames;
+    }
     [[nodiscard]] virtual u64 position() const noexcept = 0;
 };
 
@@ -149,8 +184,10 @@ private:
 // 내장 코덱을 등록한 전역 레지스트리 (처음 부를 때 만든다). 사용자 코덱도 여기 등록할 수 있다 (시작 때)
 [[nodiscard]] CodecRegistry& defaultCodecs();
 
-// 편의: 전역 레지스트리로 전부 디코드
+// 편의: 전역 레지스트리로 전부 디코드 · 헤더만 읽어 메타데이터 조회
 [[nodiscard]] Result<DecodedAudio> decodeFile(const std::filesystem::path& path, const DecodeOptions& options = {});
 [[nodiscard]] Result<DecodedAudio> decodeMemory(std::span<const u8> bytes, const DecodeOptions& options = {});
+[[nodiscard]] Result<AudioMetadata> readMetadataFile(const std::filesystem::path& path);
+[[nodiscard]] Result<AudioMetadata> readMetadataMemory(std::span<const u8> bytes);
 
 } // namespace sonoryta

@@ -152,6 +152,113 @@ std::string_view containerName(ContainerFormat f) noexcept {
     return "unknown";
 }
 
+CodecKind detectCodecKind(std::span<const u8> h) noexcept {
+    const ContainerFormat c = detectContainer(h);
+    switch (c) {
+    case ContainerFormat::Wav:
+        return CodecKind::Wav;
+    case ContainerFormat::Flac:
+        return CodecKind::Flac;
+    case ContainerFormat::Ogg: {
+        // Ogg 첫 페이지 페이로드에서 OpusHead 또는 \x01vorbis 시그니처 검색
+        for (usize i = 0; i + 8 <= h.size(); ++i) {
+            if (std::memcmp(h.data() + i, "OpusHead", 8) == 0) {
+                return CodecKind::Opus;
+            }
+        }
+        for (usize i = 0; i + 7 <= h.size(); ++i) {
+            if (h[i] == 0x01 && std::memcmp(h.data() + i + 1, "vorbis", 6) == 0) {
+                return CodecKind::Vorbis;
+            }
+        }
+        return CodecKind::Unknown;
+    }
+    default:
+        return CodecKind::Unknown;
+    }
+}
+
+std::string_view codecKindName(CodecKind kind) noexcept {
+    switch (kind) {
+    case CodecKind::Wav:
+        return "WAV";
+    case CodecKind::Flac:
+        return "FLAC";
+    case CodecKind::Vorbis:
+        return "Vorbis";
+    case CodecKind::Opus:
+        return "Opus";
+    case CodecKind::Unknown:
+        break;
+    }
+    return "unknown";
+}
+
+bool codecAvailable(CodecKind kind) noexcept {
+    switch (kind) {
+    case CodecKind::Wav:
+        return true;
+    case CodecKind::Flac:
+#if defined(SONORYTA_HAS_FLAC)
+        return true;
+#else
+        return false;
+#endif
+    case CodecKind::Vorbis:
+#if defined(SONORYTA_HAS_VORBIS)
+        return true;
+#else
+        return false;
+#endif
+    case CodecKind::Opus:
+#if defined(SONORYTA_HAS_OPUS)
+        return true;
+#else
+        return false;
+#endif
+    case CodecKind::Unknown:
+        return false;
+    }
+    return false;
+}
+
+AudioMetadata StreamInfo::toMetadata() const {
+    AudioMetadata m;
+    m.codec = codec;
+    m.container = container;
+    m.sampleRate = sampleRate;
+    m.channels = layout.channels;
+    m.bitrate = bitrate;
+    m.frames = frames;
+    m.durationSeconds = seconds();
+    usize totalBytes = 0;
+    for (const auto& [k, v] : metadata) {
+        if (m.customTags.size() >= kMaxMetadataEntries) {
+            break;
+        }
+        totalBytes += k.size() + v.size();
+        if (totalBytes > kMaxMetadataBytes) {
+            break;
+        }
+        if (k == "title") {
+            m.title = v;
+        } else if (k == "artist") {
+            m.artist = v;
+        } else if (k == "album") {
+            m.album = v;
+        } else if (k == "comment") {
+            m.comment = v;
+        } else if (k == "genre") {
+            m.genre = v;
+        } else if (k == "date") {
+            m.date = v;
+        } else {
+            m.customTags.emplace_back(k, v);
+        }
+    }
+    return m;
+}
+
 Result<DecodedAudio> decodeAll(AudioDecoder& decoder, const DecodeOptions& options) {
     const StreamInfo& info = decoder.info();
     const u16 ch = info.layout.channels;
@@ -326,6 +433,22 @@ Result<DecodedAudio> decodeMemory(std::span<const u8> bytes, const DecodeOptions
         return std::unexpected(dec.error());
     }
     return decodeAll(**dec, options);
+}
+
+Result<AudioMetadata> readMetadataFile(const std::filesystem::path& path) {
+    auto dec = defaultCodecs().openFile(path);
+    if (!dec) {
+        return std::unexpected(dec.error());
+    }
+    return (*dec)->info().toMetadata();
+}
+
+Result<AudioMetadata> readMetadataMemory(std::span<const u8> bytes) {
+    auto dec = defaultCodecs().openMemory(bytes);
+    if (!dec) {
+        return std::unexpected(dec.error());
+    }
+    return (*dec)->info().toMetadata();
 }
 
 } // namespace sonoryta

@@ -33,6 +33,7 @@
 
 #include <sonoryta/backend/Backend.hpp>
 #include <sonoryta/codec/Codec.hpp>
+#include <sonoryta/engine/AudioStream.hpp>
 
 namespace sonoryta {
 
@@ -57,6 +58,9 @@ struct EngineConfig {
     u32 maxVoices = 256;         // 소스 · 원샷 목소리 자리 (미리 할당)
     u32 maxAudibleVoices = 0;    // 실제로 믹스하는 상한 (0 = maxVoices). 넘으면 우선순위 · 크기가 낮은 것을 가상화
     u32 maxBuses = 64;           // 마스터 포함
+    u32 commandQueueCapacity = 8'192; // 명령 큐 용량 (2 의 거듭제곱으로 올림, 256 ~ 262144)
+    usize streamingMemoryBudgetBytes = 64 * 1024 * 1024; // 스트리밍 전체 메모리 예산 (기본 64 MiB)
+    u32 streamingWorkerThreads = 2;   // 백그라운드 스트리밍 디코드 워커 수 (1 ~ 4)
     BackendKind backend = BackendKind::Default;
     std::string deviceId;        // 비면 기본 장치 (기본 장치가 바뀌면 따라간다)
     ResampleQuality resampleQuality = ResampleQuality::Linear;
@@ -115,19 +119,73 @@ struct BusMeter {
 struct EngineStats {
     u64 callbacks = 0;
     u64 framesRendered = 0;
+    f64 minCallbackUs = 0;
     f64 averageCallbackUs = 0;
     f64 p50CallbackUs = 0;
     f64 p95CallbackUs = 0;
     f64 p99CallbackUs = 0;
+    f64 p999CallbackUs = 0;
     f64 maxCallbackUs = 0;
     f64 periodUs = 0;            // 장치 주기 (bufferSize / sampleRate)
-    f64 load = 0;                // 평균 처리 시간 / 주기
-    u64 overruns = 0;            // 처리 시간 > 주기 (끊김 위험)
+    f64 load = 0;                // 평균 처리 시간 / 주기 (Callback Utilization)
+    f64 estimatedOutputLatencyMs = 0; // 추정 출력 지연 (ms)
+    u32 bufferedFrames = 0;      // 현재 장치 버퍼 대기 프레임 (추정)
+    u64 overruns = 0;            // 처리 시간 > 주기 (Callback Deadline Miss)
     u64 deviceUnderruns = 0;     // 백엔드가 본 장치 버퍼 비움 (추정)
+    u64 backendErrors = 0;       // 백엔드 오류 누적
     u32 activeVoices = 0;        // 재생 중 (가상 포함)
+    u32 audibleVoices = 0;       // 실제 믹스 중인 가청 목소리
     u32 virtualVoices = 0;
+    u32 commandQueueCapacity = 0;
+    u32 commandQueueDepth = 0;
+    u32 commandQueuePeak = 0;
     u64 droppedCommands = 0;     // 명령 큐가 가득 차 버린 명령
+    u64 coalescedCommands = 0;   // 배치 병합으로 절약된 명령
+    u64 acknowledgedCommands = 0; // 오디오 스레드가 적용 완료한 명령 수
     u64 deviceRecoveries = 0;
+    u32 activeStreams = 0;
+    u64 streamUnderruns = 0;
+    usize streamMemoryBytes = 0;
+    f64 averageStreamDecodeUs = 0;
+};
+
+// 여러 오디오 객체의 갱신을 묶어 제출하는 배치 명령 컨테이너 (제어 스레드 전용)
+struct BatchResult {
+    u32 submitted = 0;
+    u32 failed = 0;     // 무효/만료된 핸들 등
+    u32 overflowed = 0; // 명령 큐 포화로 제출 불가
+    u32 coalesced = 0;  // 동일 대상 중복 파라미터 갱신 병합 수
+};
+
+class CommandBatch {
+public:
+    static constexpr usize kMaxCommands = 4096;
+
+    enum class Op : u8 { SetVolume, SetPosition, SetPitch, Play, Stop, SetListener };
+    struct Entry {
+        Op op = Op::Play;
+        VoiceHandle voice;
+        f32 f[7] = {};
+        Vec3 v0{};
+        Vec3 v1{};
+        Vec3 v2{};
+        Vec3 v3{};
+    };
+
+    bool setVolume(VoiceHandle voice, f32 volume, f32 rampSeconds = 0.f);
+    bool setPosition(VoiceHandle voice, const Vec3& position);
+    bool setPitch(VoiceHandle voice, f32 pitch);
+    bool play(VoiceHandle voice);
+    bool stop(VoiceHandle voice);
+    bool setListener(const Listener& listener);
+
+    void clear() noexcept { m_entries.clear(); }
+    [[nodiscard]] usize size() const noexcept { return m_entries.size(); }
+    [[nodiscard]] bool empty() const noexcept { return m_entries.empty(); }
+    [[nodiscard]] std::span<const Entry> entries() const noexcept { return m_entries; }
+
+private:
+    std::vector<Entry> m_entries;
 };
 
 class AudioEngine;
@@ -149,6 +207,7 @@ public:
     [[nodiscard]] bool valid() const noexcept;
     [[nodiscard]] VoiceHandle handle() const noexcept { return m_voice; }
     [[nodiscard]] ClipHandle clip() const noexcept;
+    [[nodiscard]] StreamHandle stream() const noexcept;
 
     void play();                    // 멈춤 · 끝 → 처음부터, 일시정지 → 이어서
     void playAt(u64 engineFrame);   // 엔진 시계 그 프레임에서 시작 (표본 정확)
@@ -231,6 +290,21 @@ public:
     [[nodiscard]] std::optional<ClipInfo> clipInfo(ClipHandle clip) const;
     [[nodiscard]] usize clipCount() const noexcept;
 
+    // --- 스트리밍 ---
+    [[nodiscard]] Result<StreamHandle> openStream(const std::filesystem::path& path, const StreamConfig& config = {});
+    [[nodiscard]] Result<StreamHandle> openStreamFromMemory(std::span<const u8> encoded,
+                                                            const StreamConfig& config = {},
+                                                            std::string_view name = {});
+    [[nodiscard]] Result<StreamHandle> openStream(std::unique_ptr<AudioDecoder> decoder,
+                                                  const StreamConfig& config = {}, std::string_view name = {});
+    void closeStream(StreamHandle stream); // 사용 중인 소스를 멈추고 지연 해제
+    [[nodiscard]] Source createStreamSource(StreamHandle stream);
+    [[nodiscard]] std::optional<StreamStats> streamStats(StreamHandle stream) const;
+    [[nodiscard]] std::optional<AudioMetadata> streamMetadata(StreamHandle stream) const;
+    [[nodiscard]] usize streamCount() const noexcept;
+    [[nodiscard]] usize streamingMemoryUsed() const noexcept;
+    [[nodiscard]] usize streamingMemoryBudget() const noexcept;
+
     // --- 버스 ---
     [[nodiscard]] BusHandle masterBus() const noexcept;
     [[nodiscard]] Result<BusHandle> createBus(std::string_view name, BusHandle parent = {}); // parent 비면 마스터
@@ -249,6 +323,8 @@ public:
     // 다 쓰면 스스로 돌아오는 목소리. 자리가 없으면 우선순위가 더 낮은 원샷을 빼앗고, 그도 없으면 false
     bool playOneShot(ClipHandle clip, const OneShotParams& params = {});
     void setListener(const Listener& listener);
+    // 배치 명령 제출 (coalesce=true 시 동일 대상 연속 파라미터 갱신 병합; Play/Stop 은 보존)
+    [[nodiscard]] BatchResult submitBatch(const CommandBatch& batch, bool coalesce = true);
     [[nodiscard]] usize activeVoiceCount() const noexcept;
 
     // --- 시간 · 진단 ---

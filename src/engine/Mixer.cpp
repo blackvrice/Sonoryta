@@ -36,6 +36,8 @@ Mixer::Mixer(const EngineConfig& config, u32 sampleRate)
     m_busOrder.resize(buses);
     const usize stride = static_cast<usize>(m_blockMax) * m_channels;
     m_busBuffers.assign(stride * buses, 0.f);
+    // 스트리밍 리드/리샘플용 사전 할당 스크래치 버퍼 (최대 8 채널 × 4 배 피치 여유)
+    m_streamScratch.assign(static_cast<usize>(m_blockMax) * 8 * 4 + 16, 0.f);
     for (u32 i = 0; i < buses; ++i) {
         m_buses[i].buffer = m_busBuffers.data() + stride * i;
         m_buses[i].volume.reset(1.f);
@@ -79,7 +81,8 @@ u64 Mixer::loopEndOf(const Voice& v) const noexcept {
 }
 
 f64 Mixer::effectiveStep(const Voice& v) const noexcept {
-    return static_cast<f64>(v.clip->sampleRate) / static_cast<f64>(m_rate) * static_cast<f64>(v.pitch) *
+    const u32 srcRate = v.clip != nullptr ? v.clip->sampleRate : (v.stream != nullptr ? v.stream->sampleRate : m_rate);
+    return static_cast<f64>(srcRate) / static_cast<f64>(m_rate) * static_cast<f64>(v.pitch) *
            static_cast<f64>(v.dopplerPitch);
 }
 
@@ -87,12 +90,19 @@ void Mixer::publish(u32 index) noexcept {
     const Voice& v = m_voices[index];
     m_voicePub[index].stateGen.store((static_cast<u64>(v.generation) << 8) | static_cast<u64>(v.state),
                                      std::memory_order_release);
-    m_voicePub[index].position.store(static_cast<u64>(v.cursor), std::memory_order_relaxed);
+    const u64 pos = v.stream != nullptr ? v.stream->positionFrame.load(std::memory_order_relaxed)
+                                        : static_cast<u64>(v.cursor);
+    m_voicePub[index].position.store(pos, std::memory_order_relaxed);
 }
 
 void Mixer::endVoice(Voice& v) noexcept {
+    if (v.stream != nullptr) {
+        v.stream->consumerActive.store(false, std::memory_order_release);
+    }
     v.state = v.oneShot ? PublishedState::Ended : PublishedState::Stopped;
     v.cursor = 0.0;
+    v.streamFrac = 0.0;
+    v.hasStreamPrev = false;
     v.started = false;
     v.isVirtual = false;
     v.fadeFramesLeft = 0;
@@ -121,12 +131,36 @@ void Mixer::applyCommand(const Command& c) noexcept {
             return;
         }
         Voice& v = m_voices[c.index];
+        if (v.stream != nullptr) {
+            v.stream->consumerActive.store(false, std::memory_order_release);
+        }
         v = Voice{};
         v.volume.reset(1.f);
         v.generation = c.generation;
         v.assigned = true;
         v.oneShot = c.flag != 0;
         v.clip = static_cast<const ClipData*>(c.ptr);
+        v.bus = c.aux < m_buses.size() && m_buses[c.aux].active ? c.aux : 0;
+        publish(c.index);
+        return;
+    }
+    case CmdType::VoiceAssignStream: {
+        if (c.index >= m_voices.size()) {
+            return;
+        }
+        Voice& v = m_voices[c.index];
+        if (v.stream != nullptr) {
+            v.stream->consumerActive.store(false, std::memory_order_release);
+        }
+        v = Voice{};
+        v.volume.reset(1.f);
+        v.generation = c.generation;
+        v.assigned = true;
+        v.oneShot = false;
+        v.stream = static_cast<StreamRuntime*>(const_cast<void*>(c.ptr));
+        if (v.stream != nullptr) {
+            v.loop = v.stream->loop.load(std::memory_order_relaxed);
+        }
         v.bus = c.aux < m_buses.size() && m_buses[c.aux].active ? c.aux : 0;
         publish(c.index);
         return;
@@ -141,6 +175,18 @@ void Mixer::applyCommand(const Command& c) noexcept {
             }
         }
         m_clipAck.store(c.frame, std::memory_order_release); // 이 순번까지의 클립은 이제 쓰지 않는다
+        return;
+    }
+    case CmdType::StreamRelease: {
+        for (u32 i = 0; i < m_voices.size(); ++i) {
+            Voice& v = m_voices[i];
+            if (v.stream == c.ptr) {
+                endVoice(v);
+                v.stream = nullptr;
+                publish(i);
+            }
+        }
+        m_streamAck.store(c.frame, std::memory_order_release); // 이 순번까지의 스트림은 이제 쓰지 않는다
         return;
     }
     case CmdType::BusCreate:
@@ -227,14 +273,19 @@ void Mixer::applyCommand(const Command& c) noexcept {
     Voice& v = *vp;
     switch (c.type) {
     case CmdType::VoicePlay:
-        if (v.clip == nullptr || v.clip->frames == 0) {
+        if ((v.clip == nullptr || v.clip->frames == 0) && v.stream == nullptr) {
             break;
         }
         if (v.state != PublishedState::Paused || c.flag != 0) { // flag: 처음부터 (restart)
             v.cursor = 0.0;
+            v.streamFrac = 0.0;
+            v.hasStreamPrev = false;
             v.fadeGain = 1.f;
             v.fadeFramesLeft = 0;
             v.stopAfterFade = false;
+        }
+        if (v.stream != nullptr) {
+            v.stream->consumerActive.store(true, std::memory_order_release);
         }
         v.startFrame = c.frame;
         v.state = PublishedState::Playing;
@@ -244,12 +295,18 @@ void Mixer::applyCommand(const Command& c) noexcept {
         if (v.state == PublishedState::Playing || v.state == PublishedState::Virtual) {
             v.state = PublishedState::Paused;
             v.started = false;
+            if (v.stream != nullptr) {
+                v.stream->consumerActive.store(false, std::memory_order_release);
+            }
         }
         break;
     case CmdType::VoiceResume:
         if (v.state == PublishedState::Paused) {
             v.state = PublishedState::Playing;
             v.startFrame = 0;
+            if (v.stream != nullptr) {
+                v.stream->consumerActive.store(true, std::memory_order_release);
+            }
         }
         break;
     case CmdType::VoiceStop:
@@ -345,9 +402,13 @@ void Mixer::applyCommand(const Command& c) noexcept {
         v.spatial = c.flag != 0;
         break;
     case CmdType::VoiceRelease:
+        if (v.stream != nullptr) {
+            v.stream->consumerActive.store(false, std::memory_order_release);
+        }
         v.assigned = false;
         v.state = PublishedState::Ended;
         v.clip = nullptr;
+        v.stream = nullptr;
         v.started = false;
         break;
     default:
@@ -430,7 +491,8 @@ void Mixer::rebuildBusOrder() noexcept {
 }
 
 void Mixer::computeGains(const Voice& v, f32& left, f32& right, f32& distanceGain) const noexcept {
-    const bool stereoClip = v.clip != nullptr && v.clip->channels >= 2;
+    const u16 srcCh = v.clip != nullptr ? v.clip->channels : (v.stream != nullptr ? v.stream->channels : 1);
+    const bool stereoClip = srcCh >= 2;
     f32 l2 = 1.f;
     f32 r2 = 1.f;
     if (stereoClip) {
@@ -467,7 +529,7 @@ void Mixer::selectAudible(u32 frames) noexcept {
     u32 virt = 0;
     for (u32 i = 0; i < m_voices.size(); ++i) {
         Voice& v = m_voices[i];
-        if (!v.assigned || v.clip == nullptr ||
+        if (!v.assigned || (v.clip == nullptr && v.stream == nullptr) ||
             (v.state != PublishedState::Playing && v.state != PublishedState::Virtual)) {
             continue;
         }
@@ -519,11 +581,26 @@ void Mixer::selectAudible(u32 frames) noexcept {
             ++virt;
         }
     }
+    const u32 audible = count > m_maxAudible ? m_maxAudible : count;
     m_activeCount.store(active, std::memory_order_relaxed);
+    m_audibleCount.store(audible, std::memory_order_relaxed);
     m_virtualCount.store(virt, std::memory_order_relaxed);
 }
 
 void Mixer::advanceVirtual(Voice& v, u32 frames) noexcept {
+    if (v.stream != nullptr) {
+        const f64 step = effectiveStep(v);
+        const u32 consume = std::min<u32>(static_cast<u32>(std::max(1.0, step * frames)), m_blockMax * 4);
+        const auto r = v.stream->readFrames(m_streamScratch.data(), consume);
+        if (r.ended || r.error) {
+            endVoice(v);
+            return;
+        }
+        v.volume.skip(frames);
+        v.started = false;
+        v.prevL = v.prevR = 0.f;
+        return;
+    }
     const u64 end = loopEndOf(v);
     v.cursor += effectiveStep(v) * frames;
     if (v.cursor >= static_cast<f64>(end)) {
@@ -627,6 +704,99 @@ void Mixer::renderVoice(Voice& v, f32* dst, u32 offset, u32 frames, u32 rampLen,
     }
 }
 
+void Mixer::renderStreamVoice(Voice& v, f32* dst, u32 offset, u32 frames, u32 rampLen, f32 gL0, f32 gR0, f32 gL1,
+                              f32 gR1) noexcept {
+    StreamRuntime& st = *v.stream;
+    const u16 cc = st.channels;
+    const u16 oc = m_channels;
+    const f64 step = effectiveStep(v);
+    rampLen = std::min(rampLen, frames);
+    const f32 inv = rampLen > 0 ? 1.f / static_cast<f32>(rampLen) : 0.f;
+    const f32 dL = (gL1 - gL0) * inv;
+    const f32 dR = (gR1 - gR0) * inv;
+    f32* out = dst + static_cast<usize>(offset) * oc;
+
+    // 1:1 경로 (같은 표본율 · pitch=1 · doppler=1)
+    if (std::fabs(step - 1.0) < 1e-6) {
+        const auto rr = st.readFrames(m_streamScratch.data(), frames);
+        const f32* pcm = m_streamScratch.data();
+        const u32 n = rr.ended ? rr.frames : frames;
+        for (u32 f = 0; f < n; ++f) {
+            const f32 l = pcm[static_cast<usize>(f) * cc];
+            const f32 r = cc >= 2 ? pcm[static_cast<usize>(f) * cc + 1] : l;
+            const f32 k = static_cast<f32>(std::min(f, rampLen));
+            const f32 gl = gL0 + dL * k;
+            const f32 gr = gR0 + dR * k;
+            f32* o = out + static_cast<usize>(f) * oc;
+            if (oc == 1) {
+                o[0] += (l * gl + r * gr) * 0.5f;
+            } else {
+                o[0] += l * gl;
+                o[1] += r * gr;
+            }
+        }
+        if (n > 0) {
+            v.streamPrevL = pcm[static_cast<usize>(n - 1) * cc];
+            v.streamPrevR = cc >= 2 ? pcm[static_cast<usize>(n - 1) * cc + 1] : v.streamPrevL;
+            v.hasStreamPrev = true;
+        }
+        if (rr.ended || rr.error) {
+            endVoice(v);
+        }
+        return;
+    }
+
+    // 리샘플 경로 (선형 보간, 스크래치 버퍼 한도 내)
+    const u32 maxRead = static_cast<u32>(m_streamScratch.size() / std::max<u16>(cc, 1));
+    const u32 need = std::clamp<u32>(static_cast<u32>(std::ceil(v.streamFrac + step * frames)) + 1, 1, maxRead);
+    const auto rr = st.readFrames(m_streamScratch.data(), need);
+    const f32* pcm = m_streamScratch.data();
+    const u32 avail = rr.ended ? rr.frames : need;
+    if (avail == 0) {
+        if (rr.ended || rr.error) {
+            endVoice(v);
+        }
+        return;
+    }
+    f64 pos = v.streamFrac;
+    for (u32 f = 0; f < frames; ++f) {
+        const u32 i0 = static_cast<u32>(pos);
+        if (i0 >= avail) {
+            if (rr.ended || rr.error) {
+                endVoice(v);
+                return;
+            }
+            break;
+        }
+        const u32 i1 = std::min(i0 + 1, avail - 1);
+        const f32 t = static_cast<f32>(pos - static_cast<f64>(i0));
+        const f32 l0 = pcm[static_cast<usize>(i0) * cc];
+        const f32 l1 = pcm[static_cast<usize>(i1) * cc];
+        const f32 l = l0 + (l1 - l0) * t;
+        f32 r = l;
+        if (cc >= 2) {
+            const f32 r0 = pcm[static_cast<usize>(i0) * cc + 1];
+            const f32 r1 = pcm[static_cast<usize>(i1) * cc + 1];
+            r = r0 + (r1 - r0) * t;
+        }
+        const f32 k = static_cast<f32>(std::min(f, rampLen));
+        const f32 gl = gL0 + dL * k;
+        const f32 gr = gR0 + dR * k;
+        f32* o = out + static_cast<usize>(f) * oc;
+        if (oc == 1) {
+            o[0] += (l * gl + r * gr) * 0.5f;
+        } else {
+            o[0] += l * gl;
+            o[1] += r * gr;
+        }
+        pos += step;
+    }
+    v.streamFrac = pos - std::floor(pos);
+    if (rr.ended || rr.error) {
+        endVoice(v);
+    }
+}
+
 void Mixer::render(f32* out, u32 frames) noexcept {
     u32 done = 0;
     while (done < frames) {
@@ -659,7 +829,7 @@ void Mixer::renderBlock(f32* out, u32 n) noexcept {
     // 2. 가청 목소리 고르기 · 목소리 렌더
     selectAudible(n);
     for (Voice& v : m_voices) {
-        if (!v.assigned || v.clip == nullptr || v.clip->frames == 0 ||
+        if (!v.assigned || ((v.clip == nullptr || v.clip->frames == 0) && v.stream == nullptr) ||
             (v.state != PublishedState::Playing && v.state != PublishedState::Virtual)) {
             continue;
         }
@@ -684,7 +854,11 @@ void Mixer::renderBlock(f32* out, u32 n) noexcept {
         Bus& bus = m_buses[m_buses[v.bus].active ? v.bus : 0];
         // 페이드가 이 블록 안에서 끝나면 램프도 거기서 끝난다 (4 ms 디클릭이 블록 길이로 늘어나지 않게)
         const u32 rampLen = v.fadeFramesLeft > 0 && v.fadeFramesLeft < len ? static_cast<u32>(v.fadeFramesLeft) : len;
-        renderVoice(v, bus.buffer, offset, len, rampLen, g0L, g0R, v.targetL, v.targetR);
+        if (v.stream != nullptr) {
+            renderStreamVoice(v, bus.buffer, offset, len, rampLen, g0L, g0R, v.targetL, v.targetR);
+        } else {
+            renderVoice(v, bus.buffer, offset, len, rampLen, g0L, g0R, v.targetL, v.targetR);
+        }
         bus.hasSignal = true;
         if (v.state != PublishedState::Playing) {
             continue; // 이번 블록에 끝났다

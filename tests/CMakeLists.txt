@@ -23,6 +23,7 @@ add_executable(sonoryta_engine_tests
     unit/AllocationCounter.cpp
     unit/test_engine.cpp
     unit/test_spatial.cpp
+    unit/test_streaming.cpp
     realtime/test_realtime.cpp)
 target_include_directories(sonoryta_engine_tests PRIVATE unit)
 target_link_libraries(sonoryta_engine_tests PRIVATE Sonoryta::Audio sonoryta_doctest_main sonoryta_warnings)

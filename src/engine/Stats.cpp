@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "engine/Mixer.hpp"
 
@@ -12,6 +13,9 @@ void CallbackHistogram::record(u64 ns, u64 periodNs, u32 frameCount) noexcept {
     count.fetch_add(1, std::memory_order_relaxed);
     totalNs.fetch_add(ns, std::memory_order_relaxed);
     frames.fetch_add(frameCount, std::memory_order_relaxed);
+    u64 prevMin = minNs.load(std::memory_order_relaxed);
+    while (ns < prevMin && !minNs.compare_exchange_weak(prevMin, ns, std::memory_order_relaxed)) {
+    }
     u64 prev = maxNs.load(std::memory_order_relaxed);
     while (ns > prev && !maxNs.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
     }
@@ -26,9 +30,15 @@ void CallbackHistogram::reset() noexcept {
     }
     count.store(0, std::memory_order_relaxed);
     totalNs.store(0, std::memory_order_relaxed);
+    minNs.store(std::numeric_limits<u64>::max(), std::memory_order_relaxed);
     maxNs.store(0, std::memory_order_relaxed);
     overruns.store(0, std::memory_order_relaxed);
     frames.store(0, std::memory_order_relaxed);
+}
+
+f64 CallbackHistogram::minUs() const noexcept {
+    const u64 v = minNs.load(std::memory_order_relaxed);
+    return v == std::numeric_limits<u64>::max() ? 0.0 : static_cast<f64>(v) / 1000.0;
 }
 
 f64 CallbackHistogram::percentileUs(f64 p) const noexcept {
