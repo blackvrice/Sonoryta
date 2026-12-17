@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Sonoryta VERSION 0.1.1 DESCRIPTION "Cross-platform real-time audio SDK" LANGUAGES CXX)
+project(Sonoryta VERSION 0.2.0 DESCRIPTION "Cross-platform real-time audio SDK" LANGUAGES CXX)
 
 # Sonoryta — 독립 C++23 오디오 SDK. docs/ARCHITECTURE.md
 #
@@ -32,7 +32,7 @@ axiontela_dependency(
     MODE ${SONORYTA_AXIONTELA_MODE}
     LOCKFILE "${PROJECT_SOURCE_DIR}/axiontela.lock.json"
     SOURCE_DIR "${SONORYTA_AXIONTELA_SOURCE_DIR}"
-    COMPONENTS Base Diagnostics IO Math Threading)
+    COMPONENTS Base Diagnostics IO Math Memory Collections Threading)
 
 # --- 버전 헤더 ---------------------------------------------------------------
 set(SONORYTA_GENERATED_INCLUDE_DIR "${PROJECT_BINARY_DIR}/generated/include")
@@ -94,7 +94,7 @@ add_library(Sonoryta::Audio ALIAS SonorytaAudio)
 set_target_properties(SonorytaAudio PROPERTIES EXPORT_NAME Audio OUTPUT_NAME SonorytaAudio)
 target_link_libraries(SonorytaAudio
     PUBLIC SonorytaCore SonorytaDSP Axiontela::Math
-    PRIVATE Axiontela::Threading Axiontela::Diagnostics Threads::Threads)
+    PRIVATE Axiontela::Memory Axiontela::Collections Axiontela::Threading Axiontela::Diagnostics Threads::Threads)
 
 foreach(t IN ITEMS SonorytaDSP SonorytaCore SonorytaAudio)
     if(MSVC)

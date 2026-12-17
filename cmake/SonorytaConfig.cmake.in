@@ -37,7 +37,7 @@ if(_sonoryta_needs_axiontela)
     find_dependency(Threads)
     if(NOT TARGET Axiontela::Base)
         find_package(Axiontela ${Sonoryta_AXIONTELA_VERSION} EXACT CONFIG QUIET
-            COMPONENTS Base Diagnostics IO Math Threading)
+            COMPONENTS Base Diagnostics IO Math Memory Collections Threading)
         if(NOT Axiontela_FOUND)
             if(DEFINED SONORYTA_RESOLVE_AXIONTELA AND NOT SONORYTA_RESOLVE_AXIONTELA)
                 set(Sonoryta_FOUND FALSE)
@@ -47,7 +47,7 @@ if(_sonoryta_needs_axiontela)
             include("${CMAKE_CURRENT_LIST_DIR}/AxiontelaDependency.cmake")
             axiontela_dependency(MODE PACKAGE
                 LOCKFILE "${CMAKE_CURRENT_LIST_DIR}/axiontela.lock.json"
-                COMPONENTS Base Diagnostics IO Math Threading)
+                COMPONENTS Base Diagnostics IO Math Memory Collections Threading)
         endif()
     endif()
     include("${CMAKE_CURRENT_LIST_DIR}/SonorytaTargets.cmake")
