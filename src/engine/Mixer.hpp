@@ -87,6 +87,9 @@ struct BusPublic {
     std::atomic<f32> hold[2] = {};
     std::atomic<u64> clipped{0};
 };
+static_assert(std::atomic<u64>::is_always_lock_free, "Mixer requires lock-free u64 atomics");
+static_assert(std::atomic<u32>::is_always_lock_free, "Mixer requires lock-free u32 atomics");
+static_assert(std::atomic<f32>::is_always_lock_free, "Mixer requires lock-free f32 atomics");
 
 // 콜백 시간 분포 (1 µs 칸, 10 ms 까지 + 넘침 칸)
 struct CallbackHistogram {

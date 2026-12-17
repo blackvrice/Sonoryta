@@ -3,7 +3,14 @@
 
 set(SONORYTA_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/Sonoryta")
 
-install(TARGETS SonorytaDSP SonorytaCore SonorytaAudio
+install(TARGETS SonorytaDSP
+    EXPORT SonorytaDSPTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Development
+    INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+
+install(TARGETS SonorytaCore SonorytaAudio
     EXPORT SonorytaTargets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT Development
@@ -26,6 +33,11 @@ if(MSVC)
             DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT Symbols OPTIONAL)
     endif()
 endif()
+
+install(EXPORT SonorytaDSPTargets
+    NAMESPACE Sonoryta::
+    DESTINATION "${SONORYTA_CMAKE_INSTALL_DIR}"
+    COMPONENT Development)
 
 install(EXPORT SonorytaTargets
     NAMESPACE Sonoryta::

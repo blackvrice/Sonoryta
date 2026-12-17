@@ -58,6 +58,7 @@ private:
     alignas(64) std::atomic<u64> m_readPos{0};  // 소비자
     alignas(64) std::atomic<u64> m_overflow{0};
     std::atomic<u64> m_underrun{0};
+    static_assert(std::atomic<u64>::is_always_lock_free, "AudioRingBuffer requires lock-free 64-bit atomics");
 };
 
 #if defined(_MSC_VER)

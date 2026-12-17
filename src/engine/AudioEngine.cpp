@@ -231,9 +231,11 @@ struct EngineImpl {
         const bool wasPaused = state == EngineState::Paused;
         closeBackend();
         const auto backendKind = config.backend;
+        const bool prevFallback = config.fallbackToNull;
         config.fallbackToNull = false; // 복구 중에는 Null 로 떨어지지 않는다 (장치가 돌아오면 다시)
         auto r = openBackend();
         config.backend = backendKind;
+        config.fallbackToNull = prevFallback;
         if (r) {
             ++recoveries;
             state = wasPaused ? EngineState::Paused : EngineState::Running;
