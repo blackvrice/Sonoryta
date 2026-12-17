@@ -165,7 +165,14 @@ struct EngineImpl {
         Result<StreamFormat> opened = std::unexpected(Error{});
         if (made) {
             backend = std::move(*made);
-            StreamRequest req{config.sampleRate, config.channels, config.bufferSize, config.deviceId};
+            StreamRequest req;
+            req.sampleRate = config.sampleRate;
+            req.channels = config.channels;
+            req.bufferFrames = config.bufferSize;
+            req.deviceId = config.deviceId;
+            req.exclusive = config.exclusiveMode;
+            req.fallbackToShared = config.fallbackToShared;
+            req.lowLatency = config.lowLatencyShared;
             opened = backend->open(req, &EngineImpl::callback, this);
         } else {
             opened = std::unexpected(made.error());
@@ -180,7 +187,10 @@ struct EngineImpl {
                     return std::unexpected(nb.error());
                 }
                 backend = std::move(*nb);
-                StreamRequest req{config.sampleRate, config.channels, config.bufferSize, {}};
+                StreamRequest req;
+                req.sampleRate = config.sampleRate;
+                req.channels = config.channels;
+                req.bufferFrames = config.bufferSize;
                 opened = backend->open(req, &EngineImpl::callback, this);
             }
             if (!opened) {

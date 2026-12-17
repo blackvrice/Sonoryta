@@ -11,5 +11,14 @@ namespace sonoryta::detail {
 #if defined(SONORYTA_HAS_WASAPI)
 [[nodiscard]] Result<std::unique_ptr<AudioBackend>> makeWasapiBackend();
 #endif
+#if defined(SONORYTA_HAS_ALSA)
+[[nodiscard]] Result<std::unique_ptr<AudioBackend>> makeAlsaBackend();
+#endif
+#if defined(SONORYTA_HAS_PULSEAUDIO)
+[[nodiscard]] Result<std::unique_ptr<AudioBackend>> makePulseAudioBackend();
+#endif
+#if defined(SONORYTA_HAS_COREAUDIO)
+[[nodiscard]] Result<std::unique_ptr<AudioBackend>> makeCoreAudioBackend();
+#endif
 
 } // namespace sonoryta::detail

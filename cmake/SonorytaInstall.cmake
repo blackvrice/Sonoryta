@@ -92,6 +92,15 @@ set(_sonoryta_backends Null Offline)
 if(WIN32 AND SONORYTA_WASAPI)
     list(APPEND _sonoryta_backends WASAPI)
 endif()
+if(UNIX AND NOT APPLE AND SONORYTA_ALSA)
+    list(APPEND _sonoryta_backends ALSA)
+endif()
+if(UNIX AND NOT APPLE AND SONORYTA_PULSEAUDIO)
+    list(APPEND _sonoryta_backends PulseAudio)
+endif()
+if(APPLE AND SONORYTA_COREAUDIO)
+    list(APPEND _sonoryta_backends CoreAudio)
+endif()
 file(WRITE "${PROJECT_BINARY_DIR}/CMakeFiles/sonoryta-package-info.txt"
 "VERSION=${PROJECT_VERSION}
 PLATFORM=${_sonoryta_platform}

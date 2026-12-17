@@ -62,6 +62,9 @@ struct EngineConfig {
     ResampleQuality resampleQuality = ResampleQuality::Linear;
     bool masterLimiter = true;   // 마스터 출력 피크 리미터 (−0.3 dBFS)
     bool fallbackToNull = true;  // Default 백엔드가 실패하면 Null 로 (장치 없는 PC)
+    bool exclusiveMode = false;  // WASAPI 배타 모드 요청 (다른 앱의 오디오 출력에 영향을 줄 수 있음)
+    bool fallbackToShared = true; // 배타 모드 실패 시 공유 모드로 자동 전환
+    bool lowLatencyShared = true; // 지원 시 IAudioClient3 등 저지연 공유 모드 시도
     f32 virtualizeBelowDb = -70.f; // 공간 감쇠 후 이보다 작으면 믹스하지 않고 위치만 진행 (가상화)
 };
 
