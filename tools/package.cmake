@@ -109,6 +109,7 @@ file(WRITE "${stage}/manifest.json" "{
   \"debugPostfix\": \"d\",
   \"libraryType\": \"${INFO_LIBRARY_TYPE}\",
   \"components\": [\"DSP\", \"Core\", \"Audio\"],
+  \"codecs\": [\"WAV\"],
   \"backends\": [${backends_json}],
   \"dependencies\": [{\"name\": \"Axiontela\", \"version\": \"${INFO_AXIONTELA_VERSION}\", \"match\": \"exact\", \"packageSha256\": \"${ax_sha}\", \"lockfile\": \"lib/cmake/Sonoryta/axiontela.lock.json\"}],
   \"systemDependencies\": [${system_json}],

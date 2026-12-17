@@ -2,7 +2,7 @@
 
 | 이름 | 버전 | 쓰는 곳 | 연결 | 라이선스 |
 |---|---|---|---|---|
-| Axiontela | 0.1.0 (정확히, `axiontela.lock.json` — 플랫폼별 SHA-256) | Core (Base · IO), Audio (Math · Threading · Diagnostics) | 정적, PACKAGE · SYSTEM · SOURCE 모드 | MIT |
+| Axiontela | 0.3.0 (정확히, `axiontela.lock.json` — 플랫폼별 SHA-256) | Core (Base · IO), Audio (Math · Memory · Collections · Threading · Diagnostics) | 정적, PACKAGE · SYSTEM · SOURCE 모드 | MIT |
 | C++ 표준 라이브러리 (C++23) | MSVC STL 14.44 에서 확인 | 전부 | | 컴파일러에 딸림 |
 | Threads | 시스템 | Audio | | |
 | ole32 · avrt (Windows) | 시스템 | WASAPI 백엔드 | | Windows SDK |

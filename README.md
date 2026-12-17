@@ -4,8 +4,8 @@
 Sandbox (Genesyra) 의 오디오 코드 (WAV 디코더 · 소프트웨어 믹서 · Null 백엔드) 를 출발점으로, 잠금 없는 실시간 엔진으로 다시 설계했다.
 기반 라이브러리 [Axiontela](../Axiontela) 는 필수 의존성이다 (버전 · SHA-256 고정 패키지).
 
-> 상태: **v0.1.0** (첫 버전). Windows (MSVC 2022) 에서 빌드 · 시험 · 벤치마크 · 패키지를 실제로 돌렸다.
-> Linux · macOS 는 CMake 프리셋과 CI 정의만 있고 **아직 빌드해 보지 않았다** (출력은 Null · Offline 백엔드뿐). [docs/ROADMAP.md](docs/ROADMAP.md)
+> 상태: **v0.2.0** (Axiontela v0.3.0 연동). Windows x64 (MSVC 2022) 에서 Debug · Release · ASan · Shared Library · WASAPI 실기 · 벤치마크 · 바이너리 패키지 · Full/Core/DSP-only 소비자 검증을 완료했다.
+> Linux (ALSA · PulseAudio) · macOS (CoreAudio) 백엔드는 구현되었으나 실기 장비 환경에서 아직 검증하지 않았다. [docs/roadmap/VERSION_ROADMAP.md](docs/roadmap/VERSION_ROADMAP.md)
 
 ## 무엇이 있나
 
@@ -83,7 +83,7 @@ target_link_libraries(game PRIVATE Sonoryta::Audio)
 
 ## 문서
 
-[ARCHITECTURE](docs/ARCHITECTURE.md) · [API](docs/API.md) · [REALTIME-SAFETY](docs/REALTIME-SAFETY.md) · [BENCHMARKS](docs/BENCHMARKS.md) · [DEPENDENCIES](docs/DEPENDENCIES.md) · [MIGRATION](docs/MIGRATION.md) (Sandbox → Sonoryta) · [ROADMAP](docs/ROADMAP.md) · [CHANGELOG](CHANGELOG.md) · [DEVELOPMENT_LOG](DEVELOPMENT_LOG.md) · [v0.1 완료 보고](docs/reports/v0.1-COMPLETION.md)
+[AGENTS](AGENTS.md) · [SOURCE_MAP](docs/SOURCE_MAP.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [API](docs/API.md) · [REALTIME-SAFETY](docs/REALTIME-SAFETY.md) · [THREADING](docs/THREADING.md) · [STREAMING](docs/STREAMING.md) · [CODECS](docs/CODECS.md) · [AUDIO_BACKENDS](docs/AUDIO_BACKENDS.md) · [BENCHMARKS](docs/BENCHMARKS.md) · [BENCHMARK_RESULTS](docs/performance/BENCHMARK_RESULTS.md) · [DEPENDENCIES](docs/DEPENDENCIES.md) · [ABI_POLICY](docs/ABI_POLICY.md) · [MIGRATION](docs/MIGRATION.md) · [VERSION_ROADMAP](docs/roadmap/VERSION_ROADMAP.md) · [CHANGELOG](CHANGELOG.md) · [v0.2 완료 보고](docs/reports/v0.2-COMPLETION.md)
 
 ## 라이선스
 

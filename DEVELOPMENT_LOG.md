@@ -12,3 +12,16 @@
 8. **ASan**: 미리 빌드된 Axiontela 와 링크가 실패했다 (`annotate_*`). 컨테이너 주석을 끈 뒤 통과.
 
 작업 방식: 기능별 로컬 커밋, 원격 · push 없음, Sandbox 는 건드리지 않음.
+
+
+## 2026-12-17 — v0.1.1 안정화 및 v0.2.0 Platform & Streaming 개발 완료
+
+- **v0.1.1**: `AudioEngine::recover()`의 `fallbackToNull` 복원 버그 수정, 실시간 atomic `is_always_lock_free` 컴파일 타임 검증, `SonorytaDSPTargets.cmake` 분리(DSP 단독 소비 시 Axiontela 미의존), `BUILD_SHARED_LIBS=ON` 검증, `AGENTS.md` 작성.
+- **v0.2.0**:
+  - Axiontela v0.3.0 연동 (`Memory::BudgetResource`, `Collections`, `Threading`)
+  - Windows WASAPI 개선 (`IAudioClient3` 저지연 공유 모드, Exclusive Mode + Shared 폴백, 장치 메타데이터 확장)
+  - Linux ALSA / PulseAudio (`dlopen`) 및 macOS CoreAudio AudioUnit 백엔드 구현
+  - 긴 파일 스트리밍(`AudioStream`, `StreamingScheduler`, Epoch Seek & Stale Buffer Rejection, Loop, `UnderrunPolicy`, 메모리 예산)
+  - `CodecKind` / `detectCodecKind` (Ogg Vorbis vs Opus 구분), 비디코딩 `AudioMetadata` 조회
+  - 런타임 설정 가능한 `CommandQueue`, `CommandBatch` + 안전한 Coalescing, `EngineStats` 지연 진단 확장
+  - Windows x64 Debug/Release/ASan/Shared/WASAPI/Fuzz 전체 통과, `Sonoryta-0.2.0-windows-x64-msvc.zip` 생성 및 Full/Core/DSP-only 소비자 검증 통과.
