@@ -6,7 +6,7 @@
 #
 # 필수 의존성 Axiontela (@SONORYTA_AXIONTELA_VERSION@ 정확히) 를 이 순서로 찾는다 (Core/Audio 요청 시):
 #   1. 이미 있는 Axiontela::Base 타깃 (소비자가 먼저 연결함)
-#   2. find_package(Axiontela @SONORYTA_AXIONTELA_VERSION@ EXACT) — CMAKE_PREFIX_PATH · Axiontela_DIR
+#   2. find_package(Axiontela @SONORYTA_AXIONTELA_VERSION@) — CMAKE_PREFIX_PATH · Axiontela_DIR
 #   3. 이 패키지에 든 axiontela.lock.json 으로 PACKAGE 모드 (버전 · SHA-256 고정, 캐시 재사용)
 #      끄려면 -DSONORYTA_RESOLVE_AXIONTELA=OFF
 
@@ -36,7 +36,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/SonorytaDSPTargets.cmake")
 if(_sonoryta_needs_axiontela)
     find_dependency(Threads)
     if(NOT TARGET Axiontela::Base)
-        find_package(Axiontela ${Sonoryta_AXIONTELA_VERSION} EXACT CONFIG QUIET
+        find_package(Axiontela ${Sonoryta_AXIONTELA_VERSION} CONFIG QUIET
             COMPONENTS Base Diagnostics IO Math Memory Collections Threading)
         if(NOT Axiontela_FOUND)
             if(DEFINED SONORYTA_RESOLVE_AXIONTELA AND NOT SONORYTA_RESOLVE_AXIONTELA)
