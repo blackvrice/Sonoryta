@@ -1,6 +1,7 @@
 // 표본 변환 · 버퍼 · 버퍼 풀 · 링 버퍼 (스레드 스트레스 포함)
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <limits>

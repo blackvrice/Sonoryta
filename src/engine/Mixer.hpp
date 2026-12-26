@@ -2,6 +2,7 @@
 // 내부: 오디오 스레드 쪽 믹서. 제어 스레드와는 설정 가능한 잠금 없는 SPSC 명령 큐와 원자 변수로만 만난다.
 // 이 파일의 모든 render · apply 경로는 실시간 안전 — 할당 · 잠금 · 예외 · 로그 없음.
 
+#include <algorithm>
 #include <atomic>
 #include <limits>
 #include <memory>

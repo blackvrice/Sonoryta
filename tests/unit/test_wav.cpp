@@ -1,6 +1,7 @@
 // WAV 코덱 — Sandbox foundation/audio/WavDecoder 시험의 경우를 옮기고 넓혔다 (같은 입력 → 같은 값).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>

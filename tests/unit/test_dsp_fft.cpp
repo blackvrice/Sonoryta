@@ -1,6 +1,7 @@
 // FFT 정확성 — 직접 DFT 와 비교 · 역변환 항등 · 사인파 bin · Parseval
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <numbers>

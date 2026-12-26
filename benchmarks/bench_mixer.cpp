@@ -5,6 +5,7 @@
 //       버스 4 개, 루프. 가상화를 끄고 (maxAudible = 목소리 수, 감쇠 문턱 −200 dB) 모든 목소리를 실제로 믹스한다.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
