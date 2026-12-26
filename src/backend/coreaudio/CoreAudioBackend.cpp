@@ -86,7 +86,7 @@ public:
         UInt32 size = 0;
         OSStatus st = AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0, nullptr, &size);
         if (st != noErr) {
-            return makeError(ErrorCode::SystemError, std::format("CoreAudio: device list size failed ({})", st),
+            return makeDeviceError(ErrorCode::SystemError, std::format("CoreAudio: device list size failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
         const usize count = size / sizeof(AudioDeviceID);
@@ -94,7 +94,7 @@ public:
         if (count > 0) {
             st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, nullptr, &size, ids.data());
             if (st != noErr) {
-                return makeError(ErrorCode::SystemError, std::format("CoreAudio: device list failed ({})", st),
+                return makeDeviceError(ErrorCode::SystemError, std::format("CoreAudio: device list failed ({})", st),
                                  "coreaudio", static_cast<i32>(st));
             }
         }
@@ -170,12 +170,12 @@ public:
         desc.componentManufacturer = kAudioUnitManufacturer_Apple;
         AudioComponent comp = AudioComponentFindNext(nullptr, &desc);
         if (comp == nullptr) {
-            return makeError(ErrorCode::Unavailable, "CoreAudio: Output AudioComponent not found", "coreaudio");
+            return makeError(ErrorCode::Unsupported, "CoreAudio: Output AudioComponent not found", "coreaudio");
         }
 
         OSStatus st = AudioComponentInstanceNew(comp, &m_unit);
         if (st != noErr || m_unit == nullptr) {
-            return makeError(ErrorCode::SystemError, std::format("CoreAudio: AudioComponentInstanceNew failed ({})", st),
+            return makeDeviceError(ErrorCode::SystemError, std::format("CoreAudio: AudioComponentInstanceNew failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
 
@@ -184,7 +184,7 @@ public:
                                       &targetDev, sizeof(targetDev));
             if (st != noErr) {
                 close();
-                return makeError(ErrorCode::NotFound, std::format("CoreAudio: set device failed ({})", st), "coreaudio",
+                return makeDeviceError(ErrorCode::NotFound, std::format("CoreAudio: set device failed ({})", st), "coreaudio",
                                  static_cast<i32>(st));
             }
         }
@@ -209,7 +209,7 @@ public:
                                   sizeof(asbd));
         if (st != noErr) {
             close();
-            return makeError(ErrorCode::Unsupported, std::format("CoreAudio: set stream format failed ({})", st),
+            return makeDeviceError(ErrorCode::Unsupported, std::format("CoreAudio: set stream format failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
 
@@ -226,14 +226,14 @@ public:
                                   sizeof(cbStruct));
         if (st != noErr) {
             close();
-            return makeError(ErrorCode::SystemError, std::format("CoreAudio: set render callback failed ({})", st),
+            return makeDeviceError(ErrorCode::SystemError, std::format("CoreAudio: set render callback failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
 
         st = AudioUnitInitialize(m_unit);
         if (st != noErr) {
             close();
-            return makeError(ErrorCode::SystemError, std::format("CoreAudio: AudioUnitInitialize failed ({})", st),
+            return makeDeviceError(ErrorCode::SystemError, std::format("CoreAudio: AudioUnitInitialize failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
 
@@ -285,7 +285,7 @@ public:
         const OSStatus st = AudioOutputUnitStart(m_unit);
         if (st != noErr) {
             m_errors.fetch_add(1, std::memory_order_relaxed);
-            return makeError(ErrorCode::IoError, std::format("CoreAudio: AudioOutputUnitStart failed ({})", st),
+            return makeDeviceError(ErrorCode::IoError, std::format("CoreAudio: AudioOutputUnitStart failed ({})", st),
                              "coreaudio", static_cast<i32>(st));
         }
         m_running.store(true, std::memory_order_release);

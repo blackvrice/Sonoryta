@@ -117,7 +117,7 @@ public:
 
     Result<std::vector<DeviceInfo>> outputDevices() override {
         if (!m_api.load()) {
-            return makeError(ErrorCode::Unavailable, "PulseAudio: libpulse-simple.so.0 not found", "pulseaudio");
+            return makeError(ErrorCode::Unsupported, "PulseAudio: libpulse-simple.so.0 not found", "pulseaudio");
         }
         DeviceInfo def;
         def.id = "";
@@ -132,7 +132,7 @@ public:
             return makeError(ErrorCode::InvalidArgument, "PulseAudio: bad stream request", "pulseaudio");
         }
         if (!m_api.load()) {
-            return makeError(ErrorCode::Unavailable, "PulseAudio: libpulse-simple.so.0 not found", "pulseaudio");
+            return makeError(ErrorCode::Unsupported, "PulseAudio: libpulse-simple.so.0 not found", "pulseaudio");
         }
         PaSampleSpec ss{};
         ss.format = kPaSampleFloat32Le;
@@ -153,7 +153,7 @@ public:
         m_pa = m_api.simple_new(nullptr, "Sonoryta", kPaStreamPlayback, dev, "Sonoryta Playback", &ss, nullptr, &attr,
                                 &err);
         if (m_pa == nullptr) {
-            return makeError(ErrorCode::IoError, std::format("PulseAudio: pa_simple_new failed: {}", m_api.errText(err)),
+            return makeDeviceError(ErrorCode::IoError, std::format("PulseAudio: pa_simple_new failed: {}", m_api.errText(err)),
                              "pulseaudio", err);
         }
 

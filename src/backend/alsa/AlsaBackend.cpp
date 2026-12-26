@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <string>
@@ -173,7 +174,7 @@ public:
 
     Result<std::vector<DeviceInfo>> outputDevices() override {
         if (!m_api.load()) {
-            return makeError(ErrorCode::Unavailable, "ALSA: libasound.so.2 not found", "alsa");
+            return makeError(ErrorCode::Unsupported, "ALSA: libasound.so.2 not found", "alsa");
         }
         std::vector<DeviceInfo> out;
         if (m_api.device_name_hint != nullptr && m_api.device_name_get_hint != nullptr &&
@@ -221,13 +222,13 @@ public:
             return makeError(ErrorCode::InvalidArgument, "ALSA: bad stream request", "alsa");
         }
         if (!m_api.load()) {
-            return makeError(ErrorCode::Unavailable, "ALSA: libasound.so.2 not found", "alsa");
+            return makeError(ErrorCode::Unsupported, "ALSA: libasound.so.2 not found", "alsa");
         }
         const std::string devName = r.deviceId.empty() ? "default" : r.deviceId;
         int rc = m_api.pcm_open(&m_pcm, devName.c_str(), kStreamPlayback, 0);
         if (rc < 0) {
             m_pcm = nullptr;
-            return makeError(ErrorCode::IoError, std::format("ALSA: snd_pcm_open({}) failed: {}", devName, m_api.errText(rc)),
+            return makeDeviceError(ErrorCode::IoError, std::format("ALSA: snd_pcm_open({}) failed: {}", devName, m_api.errText(rc)),
                              "alsa", rc);
         }
 
@@ -247,7 +248,7 @@ public:
             (rc = m_api.hw_params_set_access(m_pcm, hw, kAccessRwInterleaved)) < 0) {
             freeHw();
             close();
-            return makeError(ErrorCode::IoError, std::format("ALSA: hw access failed: {}", m_api.errText(rc)), "alsa", rc);
+            return makeDeviceError(ErrorCode::IoError, std::format("ALSA: hw access failed: {}", m_api.errText(rc)), "alsa", rc);
         }
 
         // 형식 협상: FLOAT_LE → S32_LE → S16_LE
@@ -267,7 +268,7 @@ public:
         if ((rc = m_api.hw_params_set_channels(m_pcm, hw, r.channels)) < 0) {
             freeHw();
             close();
-            return makeError(ErrorCode::Unsupported, std::format("ALSA: channels {} unsupported: {}", r.channels, m_api.errText(rc)),
+            return makeDeviceError(ErrorCode::Unsupported, std::format("ALSA: channels {} unsupported: {}", r.channels, m_api.errText(rc)),
                              "alsa", rc);
         }
 
@@ -276,7 +277,7 @@ public:
         if ((rc = m_api.hw_params_set_rate_near(m_pcm, hw, &rate, &dir)) < 0) {
             freeHw();
             close();
-            return makeError(ErrorCode::Unsupported, std::format("ALSA: rate {} unsupported: {}", r.sampleRate, m_api.errText(rc)),
+            return makeDeviceError(ErrorCode::Unsupported, std::format("ALSA: rate {} unsupported: {}", r.sampleRate, m_api.errText(rc)),
                              "alsa", rc);
         }
 
@@ -288,7 +289,7 @@ public:
         if ((rc = m_api.hw_params(m_pcm, hw)) < 0) {
             freeHw();
             close();
-            return makeError(ErrorCode::IoError, std::format("ALSA: snd_pcm_hw_params failed: {}", m_api.errText(rc)),
+            return makeDeviceError(ErrorCode::IoError, std::format("ALSA: snd_pcm_hw_params failed: {}", m_api.errText(rc)),
                              "alsa", rc);
         }
         freeHw();
@@ -338,7 +339,7 @@ public:
         }
         const int rc = m_api.pcm_prepare(m_pcm);
         if (rc < 0) {
-            return makeError(ErrorCode::IoError, std::format("ALSA: snd_pcm_prepare failed: {}", m_api.errText(rc)),
+            return makeDeviceError(ErrorCode::IoError, std::format("ALSA: snd_pcm_prepare failed: {}", m_api.errText(rc)),
                              "alsa", rc);
         }
         m_running.store(true, std::memory_order_release);

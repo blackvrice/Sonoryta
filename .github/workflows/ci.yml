@@ -37,7 +37,10 @@ jobs:
       - name: Package
         run: cmake -DPRESET=windows-msvc -P tools/package.cmake
       - name: Consumer test
-        run: cmake -DPACKAGE_DIR=out/packages/Sonoryta-0.1.0-windows-x64-msvc -P tools/test_consumer.cmake
+        shell: bash
+        run: |
+          pkg=$(ls -d out/packages/Sonoryta-*/ | grep -v symbols | head -1)
+          cmake -DPACKAGE_DIR="$pkg" -P tools/test_consumer.cmake
       - uses: actions/upload-artifact@v4
         with:
           name: sonoryta-windows-x64-msvc
@@ -74,10 +77,13 @@ jobs:
       - run: ctest --preset linux-gcc-debug -LE device
       - run: cmake --build --preset linux-gcc-release
       - run: cmake -DPRESET=linux-gcc -P tools/package.cmake
-      - run: cmake -DPACKAGE_DIR=out/packages/Sonoryta-0.1.0-linux-x64-gnu -P tools/test_consumer.cmake
+      - name: Consumer test
+        run: |
+          pkg=$(ls -d out/packages/Sonoryta-*/ | grep -v symbols | head -1)
+          cmake -DPACKAGE_DIR="$pkg" -P tools/test_consumer.cmake
 
   macos-clang:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
