@@ -69,6 +69,11 @@ add_library(SonorytaDSP
     src/dsp/Window.cpp)
 add_library(Sonoryta::DSP ALIAS SonorytaDSP)
 set_target_properties(SonorytaDSP PROPERTIES EXPORT_NAME DSP OUTPUT_NAME SonorytaDSP)
+if(NOT MSVC)
+    # 스칼라 · SIMD 결과가 비트까지 같아야 한다. FMA 가 기본인 CPU (ARM64) 에서는 컴파일러가 a + b * c 를 FMA 로 묶어
+    # 스칼라만 한 번 반올림하므로 끈다
+    set_source_files_properties(src/dsp/Simd.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 # --- Core (형식 · 버퍼 · 코덱) ----------------------------------------------------
 add_library(SonorytaCore
