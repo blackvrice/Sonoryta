@@ -7,7 +7,8 @@ target_compile_features(sonoryta_doctest_main PUBLIC cxx_std_23)
 add_executable(sonoryta_dsp_tests
     unit/test_dsp_fft.cpp
     unit/test_dsp_filter.cpp
-    unit/test_dsp_misc.cpp)
+    unit/test_dsp_misc.cpp
+    unit/test_v0_3.cpp)
 target_link_libraries(sonoryta_dsp_tests PRIVATE Sonoryta::DSP sonoryta_doctest_main sonoryta_warnings)
 add_test(NAME sonoryta_dsp_tests COMMAND sonoryta_dsp_tests)
 

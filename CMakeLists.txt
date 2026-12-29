@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Sonoryta VERSION 0.2.0 DESCRIPTION "Cross-platform real-time audio SDK" LANGUAGES CXX)
+project(Sonoryta VERSION 0.3.0 DESCRIPTION "Cross-platform real-time audio SDK" LANGUAGES CXX)
 
 # Sonoryta — 독립 C++23 오디오 SDK. docs/ARCHITECTURE.md
 #
